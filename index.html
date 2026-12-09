@@ -16,19 +16,44 @@ button{background:rgba(15,25,45,.78);color:#fff;border:1px solid rgba(120,200,25
 button.on{background:rgba(0,140,220,.85)}
 #msg{position:fixed;top:calc(8px + env(safe-area-inset-top));left:56px;right:56px;font-size:13px;opacity:.9;text-align:center;pointer-events:none;text-shadow:0 0 4px #000;z-index:2}
 #toggle{position:fixed;top:calc(6px + env(safe-area-inset-top));right:8px;z-index:3;padding:6px 11px;font-size:16px}
+#pp{position:fixed;inset:0;z-index:9;background:rgba(0,5,15,.96);overflow:auto;padding:16px 16px calc(24px + env(safe-area-inset-bottom));display:none;font-size:15px;line-height:1.4}
+#pp h3{margin:0 0 6px;font-size:19px}
+#pp .row{margin:12px 0;padding:10px;border:1px solid rgba(120,200,255,.35);border-radius:10px}
+#pp label{display:block;margin-bottom:6px;opacity:.9}
+#pp input[type=file]{width:100%;color:#fff}
+#pp input[type=range]{width:100%}
+#pp .ok{color:#8fd}
+#pp small{opacity:.7;display:block;margin-top:4px}
 #cam{position:fixed;top:calc(6px + env(safe-area-inset-top));left:8px;width:72px;height:54px;border:1px solid #4cf;opacity:.6;display:none;z-index:2;border-radius:6px;transform:scaleX(-1);object-fit:cover}
 </style>
 </head>
 <body>
 <canvas id="cv"></canvas>
+<canvas id="gl" style="display:none"></canvas>
 <video id="cam" playsinline muted></video>
 <div id="msg"></div>
+<div id="pp">
+  <h3>Фото з глибиною</h3>
+  <small>Усе лишається на пристрої. Персонаж і фон мають бути одного кадру (однаковий розмір або пропорції). Персонаж — PNG із прозорістю (якщо прозорості нема, маска береться з його карти глибини).</small>
+  <div class="row"><label>Фон <span class="ok" id="ok_bg"></span></label><input type="file" accept="image/*" data-k="bg"></div>
+  <div class="row"><label>Карта глибини фону <span class="ok" id="ok_bgd"></span></label><input type="file" accept="image/*" data-k="bgd"></div>
+  <div class="row"><label>Персонаж (PNG з прозорістю) <span class="ok" id="ok_ch"></span></label><input type="file" accept="image/*" data-k="ch"></div>
+  <div class="row"><label>Карта глибини персонажа <span class="ok" id="ok_chd"></span></label><input type="file" accept="image/*" data-k="chd"></div>
+  <div class="row">
+    <label>Сила ефекту: <b id="v_str">100</b>%</label><input type="range" id="r_str" min="0" max="200" step="5" value="100">
+    <label style="margin-top:10px">Персонаж ближче/далі: <b id="v_bias">0</b></label><input type="range" id="r_bias" min="-30" max="30" step="1" value="0">
+    <label style="margin-top:10px"><input type="checkbox" id="c_inv"> Інвертувати глибину (білий = далеко)</label>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap"><button id="p_demo">Демо</button><button id="p_on">Показати</button><button id="p_close">Закрити</button></div>
+</div>
 <button id="toggle">⚙</button>
 <div id="ui">
   <button data-m="gyro" class="on">Гіроскоп</button>
   <button data-m="cam">Камера</button>
   <button data-m="touch">Дотик</button>
   <button id="calib">Калібрувати</button>
+  <button id="photoBtn">Фото</button>
+  <button id="photoCfg">Фото ⚙</button>
   <button id="auto" class="on">Авто-центр</button>
   <button id="invx">Інв. X</button>
   <button id="invy">Інв. Y</button>
@@ -326,6 +351,208 @@ function drawStick(cx, cy, z, col){
   g.beginPath(); g.ellipse(x, y, 10 * (S.ez/(S.ez - z)), 4 * (S.ez/(S.ez - z)), 0, 0, 7); g.stroke();
 }
 
+/* ---------- ФОТО З КАРТОЮ ГЛИБИНИ (WebGL, relief parallax) ---------- */
+const photo = (() => {
+  const glc = document.getElementById('gl');
+  let gl = null;
+  try{ gl = glc.getContext('webgl', { alpha:false, antialias:false, premultipliedAlpha:false }); }catch(_){ gl = null; }
+  const st = { on:false, strength:1, bias:0, invert:false };
+  try{ const o = JSON.parse(localStorage.getItem('pv_photo') || '{}');
+       if (typeof o.strength === 'number') st.strength = o.strength;
+       if (typeof o.bias === 'number') st.bias = o.bias;
+       st.invert = !!o.invert; }catch(_){}
+  const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, bias:st.bias, invert:st.invert })); }catch(_){} };
+  const api = { st, ok: !!gl, have:{ bg:false, bgd:false, ch:false, chd:false }, meta:{ A:1, hasAlpha:false } };
+  if (!gl) return api;
+
+  const VS = `attribute vec2 aPos; varying vec2 vUv;
+void main(){ vUv = aPos*0.5+0.5; gl_Position = vec4(aPos,0.0,1.0); }`;
+  const FS = `precision highp float;
+varying vec2 vUv;
+uniform sampler2D uImg; uniform sampler2D uDep;
+uniform float uScreenA, uImgA, uZoom, uInvert, uBias, uChar, uHasAlpha;
+uniform vec2 uP;
+float rawH(vec2 tc){ float h = texture2D(uDep, clamp(tc,0.0,1.0)).r; return uInvert > 0.5 ? 1.0 - h : h; }
+float hAt(vec2 tc){
+  float h = rawH(tc);
+  if (uChar > 0.5){
+    bool oob = tc.x < 0.0 || tc.x > 1.0 || tc.y < 0.0 || tc.y > 1.0;
+    float a = uHasAlpha > 0.5 ? texture2D(uImg, clamp(tc,0.0,1.0)).a : step(0.04, h);
+    if (oob || a < 0.5) return 0.0;
+    return clamp(0.05 + 0.95*h + uBias, 0.05, 1.0);
+  }
+  return h;
+}
+void main(){
+  vec2 s = vec2(1.0);
+  if (uScreenA > uImgA) s.y = uImgA / uScreenA; else s.x = uScreenA / uImgA;
+  vec2 base = (vUv - 0.5) * s / uZoom + 0.5;
+  const int N = 36;
+  float stp = 1.0 / float(N);
+  float lo = 0.0; float hi = 1.0;
+  for (int i = 0; i <= N; i++){
+    float hy = max(1.0 - float(i) * stp, 0.0);
+    vec2 tc = base - uP * (hy - 0.5);
+    if (hAt(tc) >= hy){ lo = hy; hi = min(hy + stp, 1.0); break; }
+  }
+  for (int j = 0; j < 6; j++){
+    float mid = 0.5 * (lo + hi);
+    vec2 tc = base - uP * (mid - 0.5);
+    if (hAt(tc) >= mid) lo = mid; else hi = mid;
+  }
+  vec2 tcH = base - uP * (lo - 0.5);
+  vec4 c = texture2D(uImg, clamp(tcH, 0.0, 1.0));
+  if (uChar > 0.5){
+    bool oob = tcH.x < 0.0 || tcH.x > 1.0 || tcH.y < 0.0 || tcH.y > 1.0;
+    float wall = 1.0 - smoothstep(0.10, 0.28, hAt(tcH) - lo);   // влучання у «стінку» силуету -> прозоро (видно фон)
+    float f = (oob || lo < 0.03) ? 0.0 : wall;
+    if (uHasAlpha > 0.5) gl_FragColor = vec4(c.rgb * f, c.a * f);      // premultiplied
+    else { float m = step(0.04, rawH(tcH)) * f; gl_FragColor = vec4(c.rgb * m, m); }
+  } else {
+    gl_FragColor = vec4(c.rgb, 1.0);
+  }
+}`;
+  function sh(type, src){ const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o);
+    if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; }
+  let prog, U = {};
+  try{
+    prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(prog); if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  }catch(err){ api.ok = false; api.err = String(err.message || err); return api; }
+  gl.useProgram(prog);
+  ['uImg','uDep','uScreenA','uImgA','uZoom','uInvert','uBias','uChar','uHasAlpha','uP'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  function mkTex(){
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128,128,128,255]));
+    return t;
+  }
+  const tex = { bg:mkTex(), bgd:mkTex(), ch:mkTex(), chd:mkTex() };
+  const MAXS = Math.min(2048, gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048);
+
+  api.setImage = function(key, img){
+    const w0 = img.width || img.naturalWidth, h0 = img.height || img.naturalHeight;
+    if (!w0 || !h0) return;
+    const sc = Math.min(1, MAXS / Math.max(w0, h0));
+    const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w0*sc)); c.height = Math.max(1, Math.round(h0*sc));
+    const x = c.getContext('2d', { willReadFrequently:true }); x.drawImage(img, 0, 0, c.width, c.height);
+    gl.bindTexture(gl.TEXTURE_2D, tex[key]);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, key === 'ch');
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    api.have[key] = true;
+    if (key === 'bg') api.meta.A = c.width / c.height;
+    if (key === 'ch'){
+      const d = x.getImageData(0, 0, c.width, c.height).data; let m = 255;
+      for (let i = 3; i < d.length; i += 16){ if (d[i] < m) m = d[i]; if (m < 250) break; }
+      api.meta.hasAlpha = m < 250;
+    }
+    const ok = document.getElementById('ok_' + key); if (ok) ok.textContent = '✓ ' + c.width + '×' + c.height;
+  };
+
+  function layer(img, dep, isChar, A, P, zoom){
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img); gl.uniform1i(U.uImg, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, dep); gl.uniform1i(U.uDep, 1);
+    gl.uniform1f(U.uScreenA, A); gl.uniform1f(U.uImgA, api.meta.A); gl.uniform1f(U.uZoom, zoom);
+    gl.uniform1f(U.uInvert, st.invert ? 1 : 0); gl.uniform1f(U.uBias, st.bias); gl.uniform1f(U.uChar, isChar ? 1 : 0);
+    gl.uniform1f(U.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform2f(U.uP, P[0], P[1]);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  api.draw = function(){
+    const dpr = Math.min(devicePixelRatio || 1, 1.5);
+    const w = Math.max(2, Math.round(innerWidth * dpr)), h = Math.max(2, Math.round(innerHeight * dpr));
+    if (glc.width !== w || glc.height !== h){ glc.width = w; glc.height = h; }
+    gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(prog);
+    const mag = 0.10 * st.strength;                         // різниця зсувів near/far при повному нахилі (частка кадру)
+    const P = [ -(S.ex / RANGE) * mag, -(S.ey / RANGE) * mag ];
+    const zoom = 1 / (1 - clamp(mag, 0, 0.6));
+    if (api.have.bg){ gl.disable(gl.BLEND); layer(tex.bg, tex.bgd, false, w / h, P, zoom); }
+    if (api.have.ch){ gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); layer(tex.ch, tex.chd, true, w / h, P, zoom); }
+  };
+
+  /* --- збереження в IndexedDB (лише на цьому пристрої) --- */
+  const dbOpen = () => new Promise((res, rej) => { const r = indexedDB.open('pv_photos', 1); r.onupgradeneeded = () => r.result.createObjectStore('f'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  api.dbPut = async (k, blob) => { try{ const db = await dbOpen(); await new Promise((res, rej) => { const tx = db.transaction('f', 'readwrite'); tx.objectStore('f').put(blob, k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); }catch(_){} };
+  api.dbGet = async (k) => { try{ const db = await dbOpen(); return await new Promise((res, rej) => { const rq = db.transaction('f').objectStore('f').get(k); rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error); }); }catch(_){ return null; } };
+  api.save = save;
+  return api;
+})();
+async function blobToImg(blob){
+  if (window.createImageBitmap){ try{ return await createImageBitmap(blob); }catch(_){} }
+  return await new Promise((res, rej) => { const u = URL.createObjectURL(blob), im = new Image(); im.onload = () => { res(im); }; im.onerror = rej; im.src = u; });
+}
+function setPhotoMode(on){
+  if (!photo.ok){ msg('WebGL недоступний у цьому браузері' + (photo.err ? ': ' + photo.err : '')); return; }
+  photo.st.on = on;
+  document.getElementById('gl').style.display = on ? 'block' : 'none';
+  cv.style.display = on ? 'none' : 'block';
+  document.getElementById('photoBtn').classList.toggle('on', on);
+  if (on && !photo.have.bg){ msg('Спершу завантаж фон і карту глибини (Фото ⚙)'); document.getElementById('pp').style.display = 'block'; }
+}
+(function wirePhotoUI(){
+  const pp = document.getElementById('pp');
+  const rs = document.getElementById('r_str'), rb = document.getElementById('r_bias'), ci = document.getElementById('c_inv');
+  rs.value = Math.round(photo.st.strength * 100); document.getElementById('v_str').textContent = rs.value;
+  rb.value = Math.round(photo.st.bias * 100);     document.getElementById('v_bias').textContent = rb.value;
+  ci.checked = photo.st.invert;
+  rs.oninput = () => { photo.st.strength = rs.value / 100; document.getElementById('v_str').textContent = rs.value; photo.save && photo.save(); };
+  rb.oninput = () => { photo.st.bias = rb.value / 100;     document.getElementById('v_bias').textContent = rb.value; photo.save && photo.save(); };
+  ci.onchange = () => { photo.st.invert = ci.checked; photo.save && photo.save(); };
+  document.querySelectorAll('#pp input[type=file]').forEach(inp => inp.onchange = async () => {
+    const f = inp.files && inp.files[0]; if (!f || !photo.ok) return;
+    try{ const im = await blobToImg(f); photo.setImage(inp.dataset.k, im); photo.dbPut(inp.dataset.k, f); }
+    catch(e){ msg('Не вдалося прочитати зображення'); }
+  });
+  document.getElementById('photoBtn').onclick = () => setPhotoMode(!photo.st.on);
+  document.getElementById('photoCfg').onclick = () => { pp.style.display = 'block'; };
+  document.getElementById('p_close').onclick = () => { pp.style.display = 'none'; };
+  document.getElementById('p_on').onclick = () => { pp.style.display = 'none'; setPhotoMode(true); };
+  document.getElementById('p_demo').onclick = () => { if (!photo.ok) return; makeDemo(); pp.style.display = 'none'; setPhotoMode(true); };
+  // відновлення збережених зображень
+  (async () => { if (!photo.ok) return;
+    for (const k of ['bg','bgd','ch','chd']){ const b = await photo.dbGet(k); if (b){ try{ photo.setImage(k, await blobToImg(b)); }catch(_){} } }
+  })();
+})();
+function makeDemo(){
+  const Wd = 900, Hd = 1200;
+  const mk = () => { const c = document.createElement('canvas'); c.width = Wd; c.height = Hd; return c; };
+  const bg = mk(), bd = mk(), ch = mk(), cd = mk();
+  let x = bg.getContext('2d'), y = bd.getContext('2d');
+  let gr = x.createLinearGradient(0, 0, 0, Hd); gr.addColorStop(0, '#1b2b6b'); gr.addColorStop(.55, '#d9708a'); gr.addColorStop(1, '#ffc27a');
+  x.fillStyle = gr; x.fillRect(0, 0, Wd, Hd); y.fillStyle = '#000'; y.fillRect(0, 0, Wd, Hd);
+  const ridge = (base, amp, seed, col, dep) => {
+    for (const ctx of [x, y]){
+      ctx.beginPath(); ctx.moveTo(0, Hd);
+      for (let i = 0; i <= 30; i++){ const px = i * Wd / 30, py = base + Math.sin(i * .7 + seed) * amp + Math.sin(i * 1.9 + seed * 2) * amp * .4; ctx.lineTo(px, py); }
+      ctx.lineTo(Wd, Hd); ctx.closePath();
+      ctx.fillStyle = ctx === x ? col : 'rgb(' + dep + ',' + dep + ',' + dep + ')'; ctx.fill();
+    }
+  };
+  ridge(560, 60, 1, '#4a3b78', 60); ridge(700, 70, 3, '#33285a', 110); ridge(850, 60, 5, '#201a3d', 160);
+  const gg = y.createLinearGradient(0, 950, 0, Hd); gg.addColorStop(0, 'rgb(170,170,170)'); gg.addColorStop(1, 'rgb(235,235,235)');
+  y.fillStyle = gg; y.fillRect(0, 950, Wd, Hd - 950);
+  x.fillStyle = '#120f26'; x.fillRect(0, 950, Wd, Hd - 950);
+  for (let i = 0; i < 70; i++){ x.fillStyle = 'rgba(255,255,255,' + (Math.random() * .8) + ')'; x.fillRect(Math.random() * Wd, Math.random() * 450, 2, 2); }
+  const cx = ch.getContext('2d'), dx = cd.getContext('2d');
+  dx.fillStyle = '#000'; dx.fillRect(0, 0, Wd, Hd);
+  const body = (ctx, col, dep) => {
+    ctx.fillStyle = col(0);
+    ctx.beginPath(); ctx.ellipse(450, 560, 95, 105, 0, 0, 7); ctx.fill();                // голова
+    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(340, 650, 220, 330, 50) : ctx.rect(340, 650, 220, 330); ctx.fill(); // тулуб
+    ctx.fillRect(310, 670, 40, 220); ctx.fillRect(550, 670, 40, 220);                    // руки
+    ctx.fillRect(375, 960, 60, 200); ctx.fillRect(465, 960, 60, 200);                    // ноги
+  };
+  body(cx, () => '#f2c14e'); cx.fillStyle = '#222'; cx.beginPath(); cx.arc(420, 550, 9, 0, 7); cx.arc(480, 550, 9, 0, 7); cx.fill();
+  const rg = dx.createRadialGradient(450, 700, 20, 450, 700, 380); rg.addColorStop(0, 'rgb(250,250,250)'); rg.addColorStop(1, 'rgb(190,190,190)');
+  body(dx, () => rg);
+  photo.setImage('bg', bg); photo.setImage('bgd', bd); photo.setImage('ch', ch); photo.setImage('chd', cd);
+}
+
 function frame(ms){
   const time = ms / 1000;
   HW = W / 2 / U; HH = H / 2 / U;
@@ -335,6 +562,8 @@ function frame(ms){
   S.ey += (S.ty*sy - S.ey) * k;
   S.ez += (S.tz - S.ez) * .12;
   S.ez = clamp(S.ez, 2.8, 10);
+
+  if (photo.st.on && photo.ok){ photo.draw(); requestAnimationFrame(frame); return; }
 
   g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
   drawRoom();
