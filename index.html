@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Parallax View</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="icon-192.png">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;font-family:system-ui,sans-serif;color:#fff;-webkit-user-select:none;user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#ui{position:fixed;left:0;right:0;bottom:0;padding:10px 10px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;flex-wrap:wrap;justify-content:center;transition:opacity .3s;z-index:2}
+#ui.hidden{opacity:0;pointer-events:none}
+button{background:rgba(15,25,45,.78);color:#fff;border:1px solid rgba(120,200,255,.55);border-radius:10px;padding:10px 13px;font-size:15px}
+button.on{background:rgba(0,140,220,.85)}
+#msg{position:fixed;top:calc(8px + env(safe-area-inset-top));left:56px;right:56px;font-size:13px;opacity:.9;text-align:center;pointer-events:none;text-shadow:0 0 4px #000;z-index:2}
+#toggle{position:fixed;top:calc(6px + env(safe-area-inset-top));right:8px;z-index:3;padding:6px 11px;font-size:16px}
+#cam{position:fixed;top:calc(6px + env(safe-area-inset-top));left:8px;width:72px;height:54px;border:1px solid #4cf;opacity:.6;display:none;z-index:2;border-radius:6px;transform:scaleX(-1);object-fit:cover}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<video id="cam" playsinline muted></video>
+<div id="msg"></div>
+<button id="toggle">⚙</button>
+<div id="ui">
+  <button data-m="gyro" class="on">Гіроскоп</button>
+  <button data-m="cam">Камера</button>
+  <button data-m="touch">Дотик</button>
+  <button id="calib">Калібрувати</button>
+  <button id="invx">Інв. X</button>
+  <button id="invy">Інв. Y</button>
+  <button id="full">Повний екран</button>
+</div>
+<script>
+(() => {
+const cv = document.getElementById('cv'), g = cv.getContext('2d');
+const vid = document.getElementById('cam');
+const msgEl = document.getElementById('msg');
+let W, H, DPR, U;
+function resize(){
+  DPR = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+  g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  U = Math.min(W, H) / 2;
+}
+addEventListener('resize', resize); resize();
+
+let diagKeep = false, oriCount = 0;
+const diag = document.createElement('div');
+diag.style.cssText = 'position:fixed;left:8px;top:70px;right:8px;font:11px monospace;color:#8fd;opacity:.85;z-index:2;pointer-events:none;text-shadow:0 0 3px #000';
+document.body.appendChild(diag);
+setInterval(() => {
+  diag.textContent = 'secure=' + isSecureContext + ' proto=' + location.protocol +
+    ' orient-events=' + oriCount + ' camAPI=' + !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) +
+    (isSecureContext ? '' : ' → ПОТРІБЕН https або localhost, див. інструкцію');
+}, 500);
+addEventListener('deviceorientationabsolute', e => { if (!oriCount) onOri(e); oriCount++; });
+const BASE_Z = 5, DEPTH = 7, K = 7;
+const S = { mode:'gyro', ex:0, ey:0, ez:BASE_Z, tx:0, ty:0, tz:BASE_Z, invx:false, invy:false };
+function msg(t){ msgEl.textContent = t || ''; }
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+
+/* ---------- ГІРОСКОП ---------- */
+let g0 = null, gyroSeen = false;
+function onOri(e){
+  if (e.beta == null || e.gamma == null) return;
+  gyroSeen = true; if (e.type === 'deviceorientation') oriCount++;
+  if (S.mode !== 'gyro') return;
+  if (!g0) g0 = { b:e.beta, g:e.gamma };
+  const dg = (e.gamma - g0.g) * Math.PI/180;
+  const db = (e.beta  - g0.b) * Math.PI/180;
+  let ex = -Math.tan(clamp(dg,-0.8,0.8)) * BASE_Z;   // у системі пристрою
+  let ey =  Math.tan(clamp(db,-0.8,0.8)) * BASE_Z;
+  const ang = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  let sx = ex, sy = ey;
+  if (ang === 90 || ang === -270){ sx = -ey; sy = ex; }
+  else if (ang === 270 || ang === -90){ sx = ey; sy = -ex; }
+  else if (ang === 180){ sx = -ex; sy = -ey; }
+  S.tx = clamp(sx, -3, 3); S.ty = clamp(sy, -3, 3); S.tz = BASE_Z;
+}
+addEventListener('deviceorientation', onOri);
+
+/* ---------- ДОТИК / МИША ---------- */
+function onPtr(e){
+  if (S.mode !== 'touch') return;
+  S.tx = (e.clientX / W - .5) * 5; S.ty = -(e.clientY / H - .5) * 5; S.tz = BASE_Z;
+}
+addEventListener('pointermove', onPtr);
+addEventListener('pointerdown', onPtr);
+
+/* ---------- КАМЕРА ---------- */
+let stream = null, fd = null, camRun = false, camRef = null, sSm = null;
+const tc = document.createElement('canvas'); tc.width = 64; tc.height = 48;
+const tg = tc.getContext('2d', { willReadFrequently:true });
+
+async function startCam(){
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'user', width:320, height:240 }, audio:false });
+    vid.srcObject = stream; await vid.play();
+    vid.style.display = 'block';
+    if ('FaceDetector' in window){ try{ fd = new FaceDetector({ fastMode:true, maxDetectedFaces:1 }); }catch(_){ fd = null; } }
+    camRun = true; camRef = null; sSm = null;
+    msg(fd ? 'Камера: детектор обличчя' : 'Камера: трекінг за кольором шкіри (дивись у камеру, світло спереду)');
+    trackLoop();
+  }catch(e){
+    setMode('gyro');
+    msg('Камера недоступна: ' + (e.name || '') + ' ' + (e.message || '') + (isSecureContext ? '' : ' (небезпечний контекст: ' + location.protocol + ')'));
+    diagKeep = true;
+  }
+}
+function stopCam(){
+  camRun = false;
+  if (stream){ stream.getTracks().forEach(t => t.stop()); stream = null; }
+  vid.style.display = 'none';
+}
+function skinTrack(){
+  tg.drawImage(vid, 0, 0, 64, 48);
+  const d = tg.getImageData(0, 0, 64, 48).data;
+  const pts = [];
+  for (let y = 0; y < 48; y++) for (let x = 0; x < 64; x++){
+    const i = (y*64 + x) * 4, r = d[i], gg = d[i+1], b = d[i+2];
+    if (r + gg + b < 120) continue;
+    const cb = 128 - .168736*r - .331264*gg + .5*b;
+    const cr = 128 + .5*r - .418688*gg - .081312*b;
+    if (cb > 77 && cb < 127 && cr > 133 && cr < 173) pts.push(63 - x, y); // дзеркально
+  }
+  const n = pts.length / 2;
+  if (n < 40) return null;
+  let mx = 0, my = 0;
+  for (let i = 0; i < pts.length; i += 2){ mx += pts[i]; my += pts[i+1]; }
+  mx /= n; my /= n;
+  let vx = 0, vy = 0;
+  for (let i = 0; i < pts.length; i += 2){ vx += (pts[i]-mx)**2; vy += (pts[i+1]-my)**2; }
+  const sx = Math.sqrt(vx/n) * 2, sy = Math.sqrt(vy/n) * 2;
+  let cx = 0, cy = 0, c = 0;
+  for (let i = 0; i < pts.length; i += 2){
+    if (Math.abs(pts[i]-mx) < sx && Math.abs(pts[i+1]-my) < sy){ cx += pts[i]; cy += pts[i+1]; c++; }
+  }
+  if (c < 20) return null;
+  return { nx: cx/c/64 - .5, ny: cy/c/48 - .5, s: Math.sqrt(c / (64*48)) };
+}
+async function faceTrack(){
+  const f = await fd.detect(vid);
+  if (!f.length) return null;
+  const b = f[0].boundingBox, vw = vid.videoWidth || 320, vh = vid.videoHeight || 240;
+  return { nx: 1 - (b.x + b.width/2)/vw - .5, ny: (b.y + b.height/2)/vh - .5, s: Math.max(.02, b.width/vw) };
+}
+async function trackLoop(){
+  if (!camRun || S.mode !== 'cam') return;
+  try{
+    const r = fd ? await faceTrack() : skinTrack();
+    if (r){
+      if (!camRef) camRef = { nx:r.nx, ny:r.ny, s:r.s };
+      sSm = sSm == null ? r.s : sSm + (r.s - sSm) * .15;
+      S.tx = clamp((r.nx - camRef.nx) * K * 1.3, -3, 3);
+      S.ty = clamp(-(r.ny - camRef.ny) * K * 1.3, -3, 3);
+      S.tz = clamp(BASE_Z * camRef.s / sSm, 3, 9);
+    }
+  }catch(_){ /* пропускаємо кадр */ }
+  setTimeout(trackLoop, 33);
+}
+
+/* ---------- КЕРУВАННЯ ---------- */
+function setMode(m){
+  if (S.mode === 'cam' && m !== 'cam') stopCam();
+  S.mode = m; g0 = null; camRef = null;
+  document.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+  if (m === 'cam') startCam();
+  else if (m === 'gyro'){
+    msg('Нахиляй телефон');
+    setTimeout(() => { if (!gyroSeen && S.mode === 'gyro') msg('Датчик нахилу не відповідає. Спробуй «Камера» або «Дотик»'); }, 1500);
+  } else msg('Водь пальцем по екрану');
+  setTimeout(() => { if (S.mode === m && !diagKeep) msg(''); diagKeep = false; }, 8000);
+}
+document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => setMode(b.dataset.m));
+document.getElementById('calib').onclick = () => { g0 = null; camRef = null; sSm = null; S.tx = S.ty = 0; msg('Відкалібровано: поточне положення = нейтральне'); setTimeout(() => msg(''), 2000); };
+document.getElementById('invx').onclick = e => { S.invx = !S.invx; e.target.classList.toggle('on', S.invx); };
+document.getElementById('invy').onclick = e => { S.invy = !S.invy; e.target.classList.toggle('on', S.invy); };
+document.getElementById('full').onclick = () => {
+  const el = document.documentElement;
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (el.requestFullscreen) el.requestFullscreen().catch(()=>{});
+};
+const ui = document.getElementById('ui');
+document.getElementById('toggle').onclick = () => ui.classList.toggle('hidden');
+
+if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function'){
+  addEventListener('pointerdown', () => DeviceOrientationEvent.requestPermission().catch(()=>{}), { once:true });
+}
+
+/* ---------- СЦЕНА ---------- */
+function rnd(a,b){ return a + Math.random()*(b-a); }
+let HW = 1, HH = 1;
+const stars = [];
+function initStars(){
+  stars.length = 0;
+  for (let i = 0; i < 90; i++) stars.push({ x:rnd(-1,1), y:rnd(-1,1), z:-rnd(.2, DEPTH-.2), h:rnd(170,320) });
+}
+initStars();
+
+const objs = [
+  { t:'cube',   fx:-.55, fy:.25,  z:-2.2, s:.9,  h:190, sp:.7 },
+  { t:'sphere', fx:.5,   fy:-.15, z:-3.6, s:.5,  h:315 },
+  { t:'cube',   fx:.25,  fy:.6,   z:-5,   s:1.1, h:50,  sp:-.5 },
+  { t:'sphere', fx:-.35, fy:-.5,  z:.9,   s:.22, h:110 },
+  { t:'cube',   fx:-.1,  fy:-.2,  z:-.3,  s:.35, h:280, sp:1.2 },
+  { t:'sphere', fx:.7,   fy:.55,  z:-1.2, s:.28, h:25 },
+];
+
+function P(x, y, z){
+  const t = S.ez / (S.ez - z);
+  return [W/2 + (S.ex + (x - S.ex)*t) * U, H/2 - (S.ey + (y - S.ey)*t) * U, t];
+}
+function line(a, b, col, w){
+  const p = P(...a), q = P(...b);
+  g.strokeStyle = col; g.lineWidth = w;
+  g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]); g.stroke();
+}
+const depthCol = (z, a) => `hsla(${200 - z*6},90%,${60 + z*2}%,${a * (1 + z/(DEPTH*1.15))})`;
+
+function drawRoom(){
+  const step = .5;
+  // задня стінка
+  const c1 = P(-HW, -HH, -DEPTH), c2 = P(HW, HH, -DEPTH);
+  const gr = g.createLinearGradient(0, c1[1], 0, c2[1]);
+  gr.addColorStop(0, '#0a1630'); gr.addColorStop(1, '#050a18');
+  g.fillStyle = gr; g.fillRect(c2[0]-0, c2[1], c1[0]-c2[0], c1[1]-c2[1]);
+  // кільця-рамки
+  for (let z = 0; z >= -DEPTH; z -= step){
+    const col = depthCol(z, .5);
+    line([-HW,-HH,z],[HW,-HH,z],col,1.2); line([HW,-HH,z],[HW,HH,z],col,1.2);
+    line([HW,HH,z],[-HW,HH,z],col,1.2); line([-HW,HH,z],[-HW,-HH,z],col,1.2);
+  }
+  // поздовжні лінії
+  const nx = Math.round(HW*2/step), ny = Math.round(HH*2/step);
+  for (let i = 0; i <= nx; i++){
+    const x = -HW + i*(HW*2/nx), col = 'rgba(80,170,255,.35)';
+    line([x,-HH,0],[x,-HH,-DEPTH],col,1); line([x,HH,0],[x,HH,-DEPTH],col,1);
+  }
+  for (let i = 0; i <= ny; i++){
+    const y = -HH + i*(HH*2/ny), col = 'rgba(80,170,255,.35)';
+    line([-HW,y,0],[-HW,y,-DEPTH],col,1); line([HW,y,0],[HW,y,-DEPTH],col,1);
+  }
+  // сітка на задній стінці
+  for (let i = 0; i <= nx; i++){ const x = -HW + i*(HW*2/nx); line([x,-HH,-DEPTH],[x,HH,-DEPTH],'rgba(120,200,255,.25)',1); }
+  for (let i = 0; i <= ny; i++){ const y = -HH + i*(HH*2/ny); line([-HW,y,-DEPTH],[HW,y,-DEPTH],'rgba(120,200,255,.25)',1); }
+}
+
+function drawStars(){
+  for (const s of stars){
+    const [x, y, t] = P(s.x*HW, s.y*HH, s.z);
+    g.fillStyle = `hsla(${s.h},90%,80%,${.35 + .5*t})`;
+    g.beginPath(); g.arc(x, y, Math.max(.6, 2.2*t), 0, 7); g.fill();
+  }
+}
+
+const CUBE_V = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
+const CUBE_F = [[0,1,2,3],[4,5,6,7],[0,1,5,4],[2,3,7,6],[0,3,7,4],[1,2,6,5]];
+
+function drawCube(o, cx, cy, time){
+  const a = time * (o.sp || .6), b = time * .37, s = o.s / 2;
+  const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+  const v = CUBE_V.map(([x,y,z]) => {
+    x *= s; y *= s; z *= s;
+    let x1 = x*ca + z*sa, z1 = -x*sa + z*ca;
+    let y1 = y*cb - z1*sb, z2 = y*sb + z1*cb;
+    return [cx + x1, cy + y1, o.z + z2];
+  });
+  const faces = CUBE_F.map(f => {
+    const zc = f.reduce((m, i) => m + v[i][2], 0) / 4;
+    return { f, zc };
+  }).sort((p, q) => p.zc - q.zc);
+  faces.forEach(({ f, zc }, k) => {
+    g.beginPath();
+    f.forEach((i, j) => { const p = P(...v[i]); j ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]); });
+    g.closePath();
+    g.fillStyle = `hsla(${o.h},80%,${35 + k*5}%,.55)`; g.fill();
+    g.strokeStyle = `hsla(${o.h},100%,75%,.95)`; g.lineWidth = 1.5; g.stroke();
+  });
+}
+function drawSphere(o, cx, cy){
+  const [x, y, t] = P(cx, cy, o.z), r = o.s * U * t;
+  const gr = g.createRadialGradient(x - r*.35, y - r*.35, r*.1, x, y, r);
+  gr.addColorStop(0, `hsl(${o.h},100%,85%)`); gr.addColorStop(.5, `hsl(${o.h},85%,50%)`); gr.addColorStop(1, `hsl(${o.h},80%,18%)`);
+  g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+}
+function drawStick(cx, cy, z, col){
+  // стрижень до підлоги — допомагає відчути глибину
+  line([cx, cy, z], [cx, -HH, z], col, 1);
+  const [x, y] = P(cx, -HH, z);
+  g.strokeStyle = col; g.lineWidth = 1.5;
+  g.beginPath(); g.ellipse(x, y, 10 * (S.ez/(S.ez - z)), 4 * (S.ez/(S.ez - z)), 0, 0, 7); g.stroke();
+}
+
+function frame(ms){
+  const time = ms / 1000;
+  HW = W / 2 / U; HH = H / 2 / U;
+  const sx = S.invx ? -1 : 1, sy = S.invy ? -1 : 1;
+  const k = .22;
+  S.ex += (S.tx*sx - S.ex) * k;
+  S.ey += (S.ty*sy - S.ey) * k;
+  S.ez += (S.tz - S.ez) * .12;
+  S.ez = clamp(S.ez, 2.8, 10);
+
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  drawRoom();
+  drawStars();
+
+  const list = objs.map(o => {
+    const bob = o.t === 'sphere' ? Math.sin(time*1.3 + o.h)*.12 : 0;
+    return { o, cx: o.fx*HW, cy: o.fy*HH + bob };
+  }).sort((a, b) => a.o.z - b.o.z);
+  for (const { o, cx, cy } of list){
+    if (o.z < 0) drawStick(cx, cy, o.z, `hsla(${o.h},80%,60%,.35)`);
+    if (o.t === 'cube') drawCube(o, cx, cy, time); else drawSphere(o, cx, cy);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ---------- ЕКРАН ДОЗВОЛІВ ---------- */
+const gate = document.createElement('div');
+gate.style.cssText = 'position:fixed;inset:0;z-index:10;background:rgba(0,5,15,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;gap:14px;font-size:15px;line-height:1.45';
+document.body.appendChild(gate);
+function gateShow(html, withBtn){
+  gate.innerHTML = '<div style="font-size:20px;font-weight:600">Parallax View</div><div style="max-width:420px">' + html + '</div>' +
+    (withBtn ? '<button id="gAsk" style="font-size:17px;padding:12px 22px">Дозволити датчики й камеру</button>' : '') +
+    '<button id="gSkip" style="opacity:.8">Продовжити без цього (режим «Дотик»)</button>';
+  const ask = document.getElementById('gAsk'); if (ask) ask.onclick = askPerms;
+  document.getElementById('gSkip').onclick = () => { gate.style.display = 'none'; setMode('touch'); };
+}
+function gateClose(){ gate.style.display = 'none'; }
+
+async function askPerms(){
+  const report = [];
+  // 1) нахил (iOS-стиль запиту; на Android Chrome запиту нема — керується налаштуванням сайту)
+  try{
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function'){
+      const r = await DeviceOrientationEvent.requestPermission();
+      if (r !== 'granted') report.push('Нахил: відхилено.');
+    }
+  }catch(e){ report.push('Нахил: ' + e.message); }
+  // 2) камера (тут справжній запит дозволу)
+  let camOK = false, camErr = '';
+  try{
+    const s = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'user' }, audio:false });
+    s.getTracks().forEach(t => t.stop()); camOK = true;
+  }catch(e){ camErr = e.name; }
+  // 3) чекаємо події нахилу
+  await new Promise(r => setTimeout(r, 1500));
+  const tiltOK = oriCount > 0;
+  let html = '';
+  html += tiltOK ? '✅ Датчик нахилу працює.<br>' :
+    '❌ Датчик нахилу мовчить. У Chrome: <b>⋮ → Налаштування → Налаштування сайтів → Датчики руху → Дозволити</b>, а також іконка біля адресного рядка → Дозволи → Датчики руху. Потім онови сторінку.<br>';
+  html += camOK ? '✅ Камера дозволена.<br>' :
+    '❌ Камера: ' + camErr + '. Тапни іконку біля адресного рядка → <b>Дозволи → Камера → Дозволити</b> (або Налаштування сайтів → Камера), онови сторінку.<br>';
+  if (tiltOK || camOK){
+    gate.innerHTML = '<div style="max-width:420px">' + html + '</div><button id="gGo" style="font-size:17px;padding:12px 22px">Почати</button><button id="gRe" style="opacity:.8">Перевірити ще раз</button>';
+    document.getElementById('gGo').onclick = () => { gateClose(); setMode(tiltOK ? 'gyro' : 'cam'); };
+    document.getElementById('gRe').onclick = askPerms;
+  } else {
+    gateShow(html + '<br>Якщо налаштування вже стоять, а нічого не працює — див. пояснення про безпечний контекст вище.', true);
+  }
+}
+
+if (!isSecureContext){
+  gateShow('⚠️ Chrome вважає цю сторінку небезпечною (<code>' + location.protocol + '//</code>), тому <b>взагалі не показує запити</b> на камеру й датчики — це обмеження браузера, а не налаштування. Відкрий файл через <b>http://localhost</b> (Termux: <code>python -m http.server 8000</code> у папці з файлом) або через <b>https</b>. Тоді з\'явиться кнопка дозволів.', false);
+} else {
+  gateShow('Для ефекту потрібні датчики нахилу та/або камера. Натисни кнопку — браузер запитає дозвіл, а якщо він заблокований, я покажу, де його ввімкнути.', true);
+}
+})();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
