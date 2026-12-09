@@ -23,6 +23,7 @@ button.on{background:rgba(0,140,220,.85)}
 #pp input[type=file]{width:100%;color:#fff}
 #pp input[type=range]{width:100%}
 #pp .ok{color:#8fd}
+#pp .clr{padding:1px 8px;font-size:13px;margin-left:6px}
 #pp small{opacity:.7;display:block;margin-top:4px}
 #cam{position:fixed;top:calc(6px + env(safe-area-inset-top));left:8px;width:72px;height:54px;border:1px solid #4cf;opacity:.6;display:none;z-index:2;border-radius:6px;transform:scaleX(-1);object-fit:cover}
 </style>
@@ -34,15 +35,17 @@ button.on{background:rgba(0,140,220,.85)}
 <div id="msg"></div>
 <div id="pp">
   <h3>Фото з глибиною</h3>
-  <small>Усе лишається на пристрої. Персонаж і фон мають бути одного кадру (однаковий розмір або пропорції). Персонаж — PNG із прозорістю (якщо прозорості нема, маска береться з його карти глибини).</small>
-  <div class="row"><label>Фон <span class="ok" id="ok_bg"></span></label><input type="file" accept="image/*" data-k="bg"></div>
-  <div class="row"><label>Карта глибини фону <span class="ok" id="ok_bgd"></span></label><input type="file" accept="image/*" data-k="bgd"></div>
-  <div class="row"><label>Персонаж (PNG з прозорістю) <span class="ok" id="ok_ch"></span></label><input type="file" accept="image/*" data-k="ch"></div>
-  <div class="row"><label>Карта глибини персонажа <span class="ok" id="ok_chd"></span></label><input type="file" accept="image/*" data-k="chd"></div>
+  <small>Усе лишається на пристрої. Можна лише зображення з картою глибини, лише персонажа з картою, або обидва шари. Пропорції кожного зображення зберігаються. Персонаж — PNG із прозорістю (якщо прозорості нема, маска береться з його карти глибини).</small>
+  <div class="row"><label>Зображення / фон <span class="ok" id="ok_bg"></span> <button class="clr" data-k="bg">✕</button></label><input type="file" accept="image/*" data-k="bg"></div>
+  <div class="row"><label>Карта глибини зображення/фону <span class="ok" id="ok_bgd"></span> <button class="clr" data-k="bgd">✕</button></label><input type="file" accept="image/*" data-k="bgd"></div>
+  <div class="row"><label>Персонаж (PNG з прозорістю) <span class="ok" id="ok_ch"></span> <button class="clr" data-k="ch">✕</button></label><input type="file" accept="image/*" data-k="ch"></div>
+  <div class="row"><label>Карта глибини персонажа <span class="ok" id="ok_chd"></span> <button class="clr" data-k="chd">✕</button></label><input type="file" accept="image/*" data-k="chd"></div>
   <div class="row">
     <label>Сила ефекту: <b id="v_str">100</b>%</label><input type="range" id="r_str" min="0" max="200" step="5" value="100">
     <label style="margin-top:10px">Персонаж ближче/далі: <b id="v_bias">0</b></label><input type="range" id="r_bias" min="-30" max="30" step="1" value="0">
     <label style="margin-top:10px"><input type="checkbox" id="c_inv"> Інвертувати глибину (білий = далеко)</label>
+    <label style="margin-top:10px"><input type="checkbox" id="c_fill"> Заповнювати екран (обрізає краї; інакше показується все зображення)</label>
+    <label style="margin-top:10px">Колір вільного місця <input type="color" id="c_bgc" value="#000000" style="vertical-align:middle"></label>
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap"><button id="p_demo">Демо</button><button id="p_on">Показати</button><button id="p_close">Закрити</button></div>
 </div>
@@ -356,13 +359,13 @@ const photo = (() => {
   const glc = document.getElementById('gl');
   let gl = null;
   try{ gl = glc.getContext('webgl', { alpha:false, antialias:false, premultipliedAlpha:false }); }catch(_){ gl = null; }
-  const st = { on:false, strength:1, bias:0, invert:false };
+  const st = { on:false, strength:1, bias:0, invert:false, fill:false, bgc:'#000000' };
   try{ const o = JSON.parse(localStorage.getItem('pv_photo') || '{}');
        if (typeof o.strength === 'number') st.strength = o.strength;
        if (typeof o.bias === 'number') st.bias = o.bias;
-       st.invert = !!o.invert; }catch(_){}
-  const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, bias:st.bias, invert:st.invert })); }catch(_){} };
-  const api = { st, ok: !!gl, have:{ bg:false, bgd:false, ch:false, chd:false }, meta:{ A:1, hasAlpha:false } };
+       st.invert = !!o.invert; st.fill = !!o.fill; if (typeof o.bgc === 'string') st.bgc = o.bgc; }catch(_){}
+  const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, bias:st.bias, invert:st.invert, fill:st.fill, bgc:st.bgc })); }catch(_){} };
+  const api = { st, ok: !!gl, have:{ bg:false, bgd:false, ch:false, chd:false }, meta:{ A:1, Ac:1, hasAlpha:false } };
   if (!gl) return api;
 
   const VS = `attribute vec2 aPos; varying vec2 vUv;
@@ -370,8 +373,8 @@ void main(){ vUv = aPos*0.5+0.5; gl_Position = vec4(aPos,0.0,1.0); }`;
   const FS = `precision highp float;
 varying vec2 vUv;
 uniform sampler2D uImg; uniform sampler2D uDep;
-uniform float uScreenA, uImgA, uZoom, uInvert, uBias, uChar, uHasAlpha;
-uniform vec2 uP;
+uniform float uScreenA, uFrameA, uFill, uZoom, uInvert, uBias, uChar, uHasAlpha;
+uniform vec2 uP; uniform vec2 uSize;
 float rawH(vec2 tc){ float h = texture2D(uDep, clamp(tc,0.0,1.0)).r; return uInvert > 0.5 ? 1.0 - h : h; }
 float hAt(vec2 tc){
   float h = rawH(tc);
@@ -383,28 +386,37 @@ float hAt(vec2 tc){
   }
   return h;
 }
+vec2 frameUv(){
+  float A = uScreenA; float Af = uFrameA; vec2 f;
+  if (uFill > 0.5){ if (A > Af) f = vec2(A, A / Af); else f = vec2(Af, 1.0); }   // заповнити екран (обрізає)
+  else            { if (A > Af) f = vec2(Af, 1.0);   else f = vec2(A, A / Af); } // повне зображення, пропорції збережено
+  vec2 px = (vUv - 0.5) * vec2(A, 1.0);
+  return px / f + 0.5;
+}
 void main(){
-  vec2 s = vec2(1.0);
-  if (uScreenA > uImgA) s.y = uImgA / uScreenA; else s.x = uScreenA / uImgA;
-  vec2 base = (vUv - 0.5) * s / uZoom + 0.5;
+  vec2 fuv = frameUv();
+  vec2 base = fuv; vec2 P = uP;
+  if (uChar > 0.5){ base = (fuv - 0.5) / uSize + 0.5; P = uP / uSize; }
+  else if (fuv.x < 0.0 || fuv.x > 1.0 || fuv.y < 0.0 || fuv.y > 1.0){ gl_FragColor = vec4(0.0); return; }
+  base = (base - 0.5) / uZoom + 0.5;
   const int N = 36;
   float stp = 1.0 / float(N);
   float lo = 0.0; float hi = 1.0;
   for (int i = 0; i <= N; i++){
     float hy = max(1.0 - float(i) * stp, 0.0);
-    vec2 tc = base - uP * (hy - 0.5);
+    vec2 tc = base - P * (hy - 0.5);
     if (hAt(tc) >= hy){ lo = hy; hi = min(hy + stp, 1.0); break; }
   }
   for (int j = 0; j < 6; j++){
     float mid = 0.5 * (lo + hi);
-    vec2 tc = base - uP * (mid - 0.5);
+    vec2 tc = base - P * (mid - 0.5);
     if (hAt(tc) >= mid) lo = mid; else hi = mid;
   }
-  vec2 tcH = base - uP * (lo - 0.5);
+  vec2 tcH = base - P * (lo - 0.5);
   vec4 c = texture2D(uImg, clamp(tcH, 0.0, 1.0));
   if (uChar > 0.5){
     bool oob = tcH.x < 0.0 || tcH.x > 1.0 || tcH.y < 0.0 || tcH.y > 1.0;
-    float wall = 1.0 - smoothstep(0.10, 0.28, hAt(tcH) - lo);   // влучання у «стінку» силуету -> прозоро (видно фон)
+    float wall = 1.0 - smoothstep(0.10, 0.28, hAt(tcH) - lo);   // влучання у «стінку» силуету -> прозоро
     float f = (oob || lo < 0.03) ? 0.0 : wall;
     if (uHasAlpha > 0.5) gl_FragColor = vec4(c.rgb * f, c.a * f);      // premultiplied
     else { float m = step(0.04, rawH(tcH)) * f; gl_FragColor = vec4(c.rgb * m, m); }
@@ -420,7 +432,7 @@ void main(){
     gl.linkProgram(prog); if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
   }catch(err){ api.ok = false; api.err = String(err.message || err); return api; }
   gl.useProgram(prog);
-  ['uImg','uDep','uScreenA','uImgA','uZoom','uInvert','uBias','uChar','uHasAlpha','uP'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  ['uImg','uDep','uScreenA','uFrameA','uFill','uZoom','uInvert','uBias','uChar','uHasAlpha','uP','uSize'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
@@ -446,6 +458,7 @@ void main(){
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
     api.have[key] = true;
     if (key === 'bg') api.meta.A = c.width / c.height;
+    if (key === 'ch') api.meta.Ac = c.width / c.height;
     if (key === 'ch'){
       const d = x.getImageData(0, 0, c.width, c.height).data; let m = 255;
       for (let i = 3; i < d.length; i += 16){ if (d[i] < m) m = d[i]; if (m < 250) break; }
@@ -454,31 +467,48 @@ void main(){
     const ok = document.getElementById('ok_' + key); if (ok) ok.textContent = '✓ ' + c.width + '×' + c.height;
   };
 
-  function layer(img, dep, isChar, A, P, zoom){
+  function layer(img, dep, isChar, A, Af, P, zoom, size){
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img); gl.uniform1i(U.uImg, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, dep); gl.uniform1i(U.uDep, 1);
-    gl.uniform1f(U.uScreenA, A); gl.uniform1f(U.uImgA, api.meta.A); gl.uniform1f(U.uZoom, zoom);
+    gl.uniform1f(U.uScreenA, A); gl.uniform1f(U.uFrameA, Af); gl.uniform1f(U.uFill, st.fill ? 1 : 0); gl.uniform1f(U.uZoom, zoom);
     gl.uniform1f(U.uInvert, st.invert ? 1 : 0); gl.uniform1f(U.uBias, st.bias); gl.uniform1f(U.uChar, isChar ? 1 : 0);
-    gl.uniform1f(U.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform2f(U.uP, P[0], P[1]);
+    gl.uniform1f(U.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform2f(U.uP, P[0], P[1]); gl.uniform2f(U.uSize, size[0], size[1]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
+  function hex2rgb(h){ const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(h || ''); return m ? [parseInt(m[1],16)/255, parseInt(m[2],16)/255, parseInt(m[3],16)/255] : [0,0,0]; }
   api.draw = function(){
     const dpr = Math.min(devicePixelRatio || 1, 1.5);
     const w = Math.max(2, Math.round(innerWidth * dpr)), h = Math.max(2, Math.round(innerHeight * dpr));
     if (glc.width !== w || glc.height !== h){ glc.width = w; glc.height = h; }
-    gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.viewport(0, 0, w, h);
+    const bc = hex2rgb(st.bgc); gl.clearColor(bc[0], bc[1], bc[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(prog);
-    const mag = 0.10 * st.strength;                         // різниця зсувів near/far при повному нахилі (частка кадру)
-    const P = [ -(S.ex / RANGE) * mag, -(S.ey / RANGE) * mag ];
-    const zoom = 1 / (1 - clamp(mag, 0, 0.6));
-    if (api.have.bg){ gl.disable(gl.BLEND); layer(tex.bg, tex.bgd, false, w / h, P, zoom); }
-    if (api.have.ch){ gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); layer(tex.ch, tex.chd, true, w / h, P, zoom); }
+    const have = api.have, A = w / h;
+    if (!have.bg && !have.ch) return;
+    const Af = have.bg ? api.meta.A : api.meta.Ac;               // «кадр» = фон, а якщо його нема — персонаж
+    const mag = 0.10 * st.strength;                               // різниця зсувів near/far при повному нахилі
+    const sq = Math.sqrt(Af);                                     // однаковий зсув в пікселях по обох осях
+    const P = [ -(S.ex / RANGE) * mag / sq, -(S.ey / RANGE) * mag * sq ];
+    const zoom = st.fill ? 1 / (1 - clamp(Math.max(Math.abs(P[0]), Math.abs(P[1])) * 2, 0, 0.6)) : 1;
+    let size = [1, 1];                                            // прямокутник персонажа в межах кадру (без розтягування)
+    if (have.bg && have.ch){ const Ac = api.meta.Ac; size = Ac >= Af ? [1, Af / Ac] : [Ac / Af, 1]; }
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    if (have.bg) layer(tex.bg, tex.bgd, false, A, Af, P, zoom, [1, 1]);
+    if (have.ch) layer(tex.ch, tex.chd, true,  A, Af, P, zoom, size);
+  };
+  api.clear = function(key){
+    api.have[key] = false;
+    gl.bindTexture(gl.TEXTURE_2D, tex[key]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128,128,128,255]));
+    if (key === 'ch') api.meta.hasAlpha = false;
+    const ok = document.getElementById('ok_' + key); if (ok) ok.textContent = '';
   };
 
   /* --- збереження в IndexedDB (лише на цьому пристрої) --- */
   const dbOpen = () => new Promise((res, rej) => { const r = indexedDB.open('pv_photos', 1); r.onupgradeneeded = () => r.result.createObjectStore('f'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   api.dbPut = async (k, blob) => { try{ const db = await dbOpen(); await new Promise((res, rej) => { const tx = db.transaction('f', 'readwrite'); tx.objectStore('f').put(blob, k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); }catch(_){} };
   api.dbGet = async (k) => { try{ const db = await dbOpen(); return await new Promise((res, rej) => { const rq = db.transaction('f').objectStore('f').get(k); rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error); }); }catch(_){ return null; } };
+  api.dbDel = async (k) => { try{ const db = await dbOpen(); await new Promise((res, rej) => { const tx = db.transaction('f', 'readwrite'); tx.objectStore('f').delete(k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); }catch(_){} };
   api.save = save;
   return api;
 })();
@@ -492,7 +522,7 @@ function setPhotoMode(on){
   document.getElementById('gl').style.display = on ? 'block' : 'none';
   cv.style.display = on ? 'none' : 'block';
   document.getElementById('photoBtn').classList.toggle('on', on);
-  if (on && !photo.have.bg){ msg('Спершу завантаж фон і карту глибини (Фото ⚙)'); document.getElementById('pp').style.display = 'block'; }
+  if (on && !photo.have.bg && !photo.have.ch){ msg('Спершу завантаж зображення і карту глибини (Фото ⚙)'); document.getElementById('pp').style.display = 'block'; }
 }
 (function wirePhotoUI(){
   const pp = document.getElementById('pp');
@@ -500,6 +530,14 @@ function setPhotoMode(on){
   rs.value = Math.round(photo.st.strength * 100); document.getElementById('v_str').textContent = rs.value;
   rb.value = Math.round(photo.st.bias * 100);     document.getElementById('v_bias').textContent = rb.value;
   ci.checked = photo.st.invert;
+  const cf = document.getElementById('c_fill'), cb = document.getElementById('c_bgc');
+  cf.checked = photo.st.fill; cb.value = photo.st.bgc;
+  cf.onchange = () => { photo.st.fill = cf.checked; photo.save && photo.save(); };
+  cb.oninput = () => { photo.st.bgc = cb.value; photo.save && photo.save(); };
+  document.querySelectorAll('#pp .clr').forEach(b => b.onclick = () => {
+    const k = b.dataset.k; if (!photo.ok) return; photo.clear(k); photo.dbDel(k);
+    const inp = document.querySelector('#pp input[type=file][data-k="' + k + '"]'); if (inp) inp.value = '';
+  });
   rs.oninput = () => { photo.st.strength = rs.value / 100; document.getElementById('v_str').textContent = rs.value; photo.save && photo.save(); };
   rb.oninput = () => { photo.st.bias = rb.value / 100;     document.getElementById('v_bias').textContent = rb.value; photo.save && photo.save(); };
   ci.onchange = () => { photo.st.invert = ci.checked; photo.save && photo.save(); };
