@@ -29,6 +29,7 @@ button.on{background:rgba(0,140,220,.85)}
   <button data-m="cam">Камера</button>
   <button data-m="touch">Дотик</button>
   <button id="calib">Калібрувати</button>
+  <button id="auto" class="on">Авто-центр</button>
   <button id="invx">Інв. X</button>
   <button id="invy">Інв. Y</button>
   <button id="full">Повний екран</button>
@@ -57,31 +58,58 @@ setInterval(() => {
     ' orient-events=' + oriCount + ' camAPI=' + !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) +
     (isSecureContext ? '' : ' → ПОТРІБЕН https або localhost, див. інструкцію');
 }, 500);
-addEventListener('deviceorientationabsolute', e => { if (!oriCount) onOri(e); oriCount++; });
 const BASE_Z = 5, DEPTH = 7, K = 7;
 const S = { mode:'gyro', ex:0, ey:0, ez:BASE_Z, tx:0, ty:0, tz:BASE_Z, invx:false, invy:false };
 function msg(t){ msgEl.textContent = t || ''; }
 const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
 
-/* ---------- ГІРОСКОП ---------- */
-let g0 = null, gyroSeen = false;
-function onOri(e){
-  if (e.beta == null || e.gamma == null) return;
-  gyroSeen = true; if (e.type === 'deviceorientation') oriCount++;
-  if (S.mode !== 'gyro') return;
-  if (!g0) g0 = { b:e.beta, g:e.gamma };
-  const dg = (e.gamma - g0.g) * Math.PI/180;
-  const db = (e.beta  - g0.b) * Math.PI/180;
-  let ex = -Math.tan(clamp(dg,-0.8,0.8)) * BASE_Z;   // у системі пристрою
-  let ey =  Math.tan(clamp(db,-0.8,0.8)) * BASE_Z;
-  const ang = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
-  let sx = ex, sy = ey;
-  if (ang === 90 || ang === -270){ sx = -ey; sy = ex; }
-  else if (ang === 270 || ang === -90){ sx = ey; sy = -ex; }
-  else if (ang === 180){ sx = -ex; sy = -ey; }
-  S.tx = clamp(sx, -3, 3); S.ty = clamp(sy, -3, 3); S.tz = BASE_Z;
+/* ---------- ГІРОСКОП (кватерніони, без gimbal lock) ---------- */
+const DEG = Math.PI / 180, RANGE = 3.1;      // 90° нахилу = повний хід (RANGE)
+let w0 = null, nCur = null, lastN = null, lastT = 0, gyroSeen = false, relCount = 0, autoC = true;
+function qFromEuler(a, b, g){                 // W3C: R = Rz(alpha) Rx(beta) Ry(gamma)
+  const x = b*DEG/2, y = g*DEG/2, z = a*DEG/2;
+  const cX = Math.cos(x), sX = Math.sin(x), cY = Math.cos(y), sY = Math.sin(y), cZ = Math.cos(z), sZ = Math.sin(z);
+  return [cX*cY*cZ - sX*sY*sZ, sX*cY*cZ - cX*sY*sZ, cX*sY*cZ + sX*cY*sZ, cX*cY*sZ + sX*sY*cZ];
 }
-addEventListener('deviceorientation', onOri);
+function qrot(q, v){
+  const w = q[0], x = q[1], y = q[2], z = q[3], vx = v[0], vy = v[1], vz = v[2];
+  const tx = 2*(y*vz - z*vy), ty = 2*(z*vx - x*vz), tz = 2*(x*vy - y*vx);
+  return [vx + w*tx + (y*tz - z*ty), vy + w*ty + (z*tx - x*tz), vz + w*tz + (x*ty - y*tx)];
+}
+const qconj = q => [q[0], -q[1], -q[2], -q[3]];
+function norm3(v){ const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0]/l, v[1]/l, v[2]/l]; }
+function handleOri(e){
+  if (e.beta == null || e.gamma == null) return;
+  gyroSeen = true; oriCount++;
+  const q = qFromEuler(e.alpha || 0, e.beta, e.gamma);
+  nCur = qrot(q, [0, 0, 1]);                  // нормаль екрана у світових координатах
+  const now = performance.now();
+  if (!w0) w0 = nCur.slice();
+  const dt = lastN ? Math.min(0.1, (now - lastT) / 1000) : 0;
+  if (autoC && lastN && dt > 0 && S.mode === 'gyro'){
+    const dot = clamp(nCur[0]*lastN[0] + nCur[1]*lastN[1] + nCur[2]*lastN[2], -1, 1);
+    const speed = Math.acos(dot) / dt / DEG;  // °/с
+    if (speed < 8){                           // телефон майже нерухомий -> повільно центруємо
+      const k = dt / 15;
+      w0 = norm3([w0[0] + (nCur[0]-w0[0])*k, w0[1] + (nCur[1]-w0[1])*k, w0[2] + (nCur[2]-w0[2])*k]);
+    }
+  }
+  lastN = nCur; lastT = now;
+  if (S.mode !== 'gyro') return;
+  // де опорний напрямок «на глядача» у координатах пристрою
+  const v = qrot(qconj(q), w0);
+  const ang = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  let sx = v[0], sy = v[1];
+  if (ang === 90 || ang === -270){ sx = -v[1]; sy = v[0]; }
+  else if (ang === 270 || ang === -90){ sx = v[1]; sy = -v[0]; }
+  else if (ang === 180){ sx = -v[0]; sy = -v[1]; }
+  const th = Math.atan2(sx, v[2]), tv = Math.atan2(sy, v[2]);
+  S.tx = clamp(th / (Math.PI/2), -1, 1) * RANGE;   // лінійно: 90° = повний хід
+  S.ty = clamp(tv / (Math.PI/2), -1, 1) * RANGE;
+  S.tz = BASE_Z;
+}
+addEventListener('deviceorientation', e => { relCount++; handleOri(e); });
+addEventListener('deviceorientationabsolute', e => { if (!relCount) handleOri(e); });
 
 /* ---------- ДОТИК / МИША ---------- */
 function onPtr(e){
@@ -166,7 +194,7 @@ async function trackLoop(){
 /* ---------- КЕРУВАННЯ ---------- */
 function setMode(m){
   if (S.mode === 'cam' && m !== 'cam') stopCam();
-  S.mode = m; g0 = null; camRef = null;
+  S.mode = m; if (nCur) w0 = nCur.slice(); camRef = null;
   document.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === m));
   if (m === 'cam') startCam();
   else if (m === 'gyro'){
@@ -176,7 +204,10 @@ function setMode(m){
   setTimeout(() => { if (S.mode === m && !diagKeep) msg(''); diagKeep = false; }, 8000);
 }
 document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => setMode(b.dataset.m));
-document.getElementById('calib').onclick = () => { g0 = null; camRef = null; sSm = null; S.tx = S.ty = 0; msg('Відкалібровано: поточне положення = нейтральне'); setTimeout(() => msg(''), 2000); };
+document.getElementById('calib').onclick = () => { if (nCur) w0 = nCur.slice(); camRef = null; sSm = null; S.tx = S.ty = 0; msg('Відкалібровано: поточне положення = нейтральне'); setTimeout(() => msg(''), 2000); };
+document.getElementById('auto').onclick = e => { autoC = !autoC; e.target.classList.toggle('on', autoC); msg('Авто-центр: ' + (autoC ? 'увімк (повільно повертає нейтраль, коли телефон нерухомий)' : 'вимк')); setTimeout(() => msg(''), 3000); };
+let lastTap = 0;
+addEventListener('pointerdown', () => { const t = performance.now(); if (t - lastTap < 300 && S.mode === 'gyro') document.getElementById('calib').click(); lastTap = t; });
 document.getElementById('invx').onclick = e => { S.invx = !S.invx; e.target.classList.toggle('on', S.invx); };
 document.getElementById('invy').onclick = e => { S.invy = !S.invy; e.target.classList.toggle('on', S.invy); };
 document.getElementById('full').onclick = () => {
