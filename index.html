@@ -24,6 +24,20 @@ button.on{background:rgba(0,140,220,.85)}
 #pp input[type=range]{width:100%}
 #pp .ok{color:#8fd}
 #pp .clr{padding:1px 8px;font-size:13px;margin-left:6px}
+#pp input[type=text]{-webkit-user-select:text;user-select:text}
+#gal{position:fixed;inset:0;z-index:9;background:rgba(0,5,15,.97);overflow:auto;padding:16px 14px calc(24px + env(safe-area-inset-bottom));display:none;font-size:15px}
+#gal h3{margin:0;font-size:19px;display:inline-block}
+#galInfo{opacity:.7;font-size:12px;margin-left:10px}
+#galGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:12px}
+#galGrid .card{border:1px solid rgba(120,200,255,.35);border-radius:12px;padding:8px;background:rgba(10,20,40,.7)}
+#galGrid .card.cur{border-color:#4cf;box-shadow:0 0 0 1px #4cf}
+#galGrid img{width:100%;border-radius:8px;display:block;background:#000;cursor:pointer}
+#galGrid .nm{margin-top:6px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#galGrid .mt{font-size:12px;opacity:.7;margin:2px 0 6px}
+#galGrid .ac{display:flex;gap:6px}
+#galGrid .ac button{padding:6px 9px;font-size:13px}
+#galGrid .ac button:first-child{flex:1}
+#galGrid .empty{grid-column:1/-1;opacity:.8}
 #pp small{opacity:.7;display:block;margin-top:4px}
 #cam{position:fixed;top:calc(6px + env(safe-area-inset-top));left:8px;width:72px;height:54px;border:1px solid #4cf;opacity:.6;display:none;z-index:2;border-radius:6px;transform:scaleX(-1);object-fit:cover}
 </style>
@@ -33,6 +47,11 @@ button.on{background:rgba(0,140,220,.85)}
 <canvas id="gl" style="display:none"></canvas>
 <video id="cam" playsinline muted></video>
 <div id="msg"></div>
+<div id="gal">
+  <div><h3>Галерея</h3><span id="galInfo"></span></div>
+  <div id="galGrid"></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button id="gal_new">＋ Нова сцена</button><button id="gal_close">Закрити</button></div>
+</div>
 <div id="pp">
   <h3>Фото з глибиною</h3>
   <small>Усе лишається на пристрої. Цільне зображення без окремого фону завантажуй у перший слот («Зображення / фон»). Можна лише зображення з картою глибини, лише персонажа з картою, або обидва шари. Пропорції кожного зображення зберігаються. Персонаж — PNG із прозорістю (якщо прозорості нема, маска береться з його карти глибини).</small>
@@ -57,6 +76,9 @@ button.on{background:rgba(0,140,220,.85)}
     <label style="margin-top:10px"><input type="checkbox" id="c_fill"> Заповнювати екран (обрізає краї; інакше показується все зображення)</label>
     <label style="margin-top:10px">Колір вільного місця <input type="color" id="c_bgc" value="#000000" style="vertical-align:middle"></label>
   </div>
+  <div class="row"><label>Зберегти цю сцену в галерею (зображення/відео + налаштування)</label>
+    <input type="text" id="sc_name" maxlength="60" placeholder="Назва (необов'язково)" style="width:100%;padding:9px;background:#0b1730;color:#fff;border:1px solid rgba(120,200,255,.55);border-radius:8px;font-size:15px">
+    <div style="margin-top:8px"><button id="sc_save">Зберегти в галерею</button></div></div>
   <div style="display:flex;gap:8px;flex-wrap:wrap"><button id="p_demo">Демо</button><button id="p_on">Показати</button><button id="p_close">Закрити</button></div>
 </div>
 <button id="toggle">⚙</button>
@@ -67,6 +89,7 @@ button.on{background:rgba(0,140,220,.85)}
   <button id="calib">Калібрувати</button>
   <button id="photoBtn">Фото</button>
   <button id="photoCfg">Фото ⚙</button>
+  <button id="galBtn">Галерея</button>
   <button id="auto" class="on">Авто-центр</button>
   <button id="invx">Інв. X</button>
   <button id="invy">Інв. Y</button>
@@ -375,7 +398,7 @@ const photo = (() => {
        if (typeof o.bias === 'number') st.bias = o.bias;
        st.invert = !!o.invert; st.fill = !!o.fill; st.mask = !!o.mask; if (typeof o.bgc === 'string') st.bgc = o.bgc; if (['two','sbs','tb'].includes(o.vmode)) st.vmode = o.vmode; }catch(_){}
   const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, bias:st.bias, invert:st.invert, fill:st.fill, bgc:st.bgc, mask:st.mask, vmode:st.vmode })); }catch(_){} };
-  const api = { st, ok: !!gl, have:{ bg:false, bgd:false, ch:false, chd:false }, meta:{ A:1, Ac:1, hasAlpha:false } };
+  const api = { st, ok: !!gl, have:{ bg:false, bgd:false, ch:false, chd:false }, meta:{ A:1, Ac:1, hasAlpha:false }, src:{ bg:null, bgd:null, ch:null, chd:null, v1:null, v2:null } };
   if (!gl) return api;
 
   const VS = `attribute vec2 aPos; varying vec2 vUv;
@@ -552,7 +575,7 @@ void main(){
     }
   }
 
-  api.draw = function(){
+  api.draw = function(neutral){
     const dpr = Math.min(devicePixelRatio || 1, 1.5);
     const w = Math.max(2, Math.round(innerWidth * dpr)), h = Math.max(2, Math.round(innerHeight * dpr));
     if (glc.width !== w || glc.height !== h){ glc.width = w; glc.height = h; }
@@ -566,7 +589,7 @@ void main(){
     const Af = V.on ? V.A : (have.bg ? api.meta.A : api.meta.Ac);   // «кадр» = відео/фон, а якщо їх нема — персонаж
     const mag = 0.10 * st.strength;                                   // різниця зсувів near/far при повному нахилі
     const sq = Math.sqrt(Af);                                         // однаковий зсув в пікселях по обох осях
-    const P = [ -(S.ex / RANGE) * mag / sq, -(S.ey / RANGE) * mag * sq ];
+    const P = neutral ? [0, 0] : [ -(S.ex / RANGE) * mag / sq, -(S.ey / RANGE) * mag * sq ];
     const zoom = st.fill ? 1 / (1 - clamp(Math.max(Math.abs(P[0]), Math.abs(P[1])) * 2, 0, 0.6)) : 1;
     let size = [1, 1];                                                // прямокутник персонажа в межах кадру (без розтягування)
     if (haveBg && have.ch){ const Ac = api.meta.Ac; size = Ac >= Af ? [1, Af / Ac] : [Ac / Af, 1]; }
@@ -592,6 +615,10 @@ void main(){
   api.dbPut = async (k, blob) => { try{ const db = await dbOpen(); await new Promise((res, rej) => { const tx = db.transaction('f', 'readwrite'); tx.objectStore('f').put(blob, k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); }catch(_){} };
   api.dbGet = async (k) => { try{ const db = await dbOpen(); return await new Promise((res, rej) => { const rq = db.transaction('f').objectStore('f').get(k); rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error); }); }catch(_){ return null; } };
   api.dbDel = async (k) => { try{ const db = await dbOpen(); await new Promise((res, rej) => { const tx = db.transaction('f', 'readwrite'); tx.objectStore('f').delete(k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); }catch(_){} };
+  api.resetAll = function(){
+    for (const k of ['bg','bgd','ch','chd']){ api.clear(k); api.src[k] = null; }
+    for (const k of ['v1','v2']){ api.clearVideo(k); api.src[k] = null; }
+  };
   api.save = save;
   return api;
 })();
@@ -608,6 +635,7 @@ function setPhotoMode(on){
   if (photo.playVideos) photo.playVideos(on);
   if (on && !photo.have.bg && !photo.have.ch && !photo.vid.on){ msg('Спершу завантаж зображення або відео з картою глибини (Фото ⚙)'); document.getElementById('pp').style.display = 'block'; }
 }
+let syncPanel = () => {};
 (function wirePhotoUI(){
   const pp = document.getElementById('pp');
   const rs = document.getElementById('r_str'), rb = document.getElementById('r_bias'), ci = document.getElementById('c_inv');
@@ -628,17 +656,23 @@ function setPhotoMode(on){
     if (photo.refreshVid) photo.refreshVid();
     if (photo.st.on && photo.playVideos){ photo.playVideos(false); photo.playVideos(true); }
   };
+  syncPanel = () => {
+    rs.value = Math.round(photo.st.strength * 100); document.getElementById('v_str').textContent = rs.value;
+    rb.value = Math.round(photo.st.bias * 100);     document.getElementById('v_bias').textContent = rb.value;
+    ci.checked = photo.st.invert; cf.checked = photo.st.fill; cb.value = photo.st.bgc; cm.checked = photo.st.mask;
+    vm.value = photo.st.vmode; rowV2.style.display = vm.value === 'two' ? 'block' : 'none';
+  };
   document.querySelectorAll('#pp .clr[data-v]').forEach(b => b.onclick = () => {
-    if (!photo.ok) return; photo.clearVideo(b.dataset.v);
+    if (!photo.ok) return; photo.clearVideo(b.dataset.v); photo.src[b.dataset.v] = null;
     const inp = document.querySelector('#pp input[type=file][data-v="' + b.dataset.v + '"]'); if (inp) inp.value = '';
   });
   document.querySelectorAll('#pp input[type=file][data-v]').forEach(inp => inp.onchange = async () => {
     const f = inp.files && inp.files[0]; if (!f || !photo.ok) return;
-    try{ await photo.setVideo(f, inp.dataset.v); msg('Відео завантажено'); setTimeout(() => msg(''), 2500); }
+    try{ await photo.setVideo(f, inp.dataset.v); photo.src[inp.dataset.v] = f; msg('Відео завантажено'); setTimeout(() => msg(''), 2500); }
     catch(e){ msg('Цей формат відео браузер не підтримує (спробуй mp4 H.264 або webm)'); }
   });
   document.querySelectorAll('#pp .clr[data-k]').forEach(b => b.onclick = () => {
-    const k = b.dataset.k; if (!photo.ok) return; photo.clear(k); photo.dbDel(k);
+    const k = b.dataset.k; if (!photo.ok) return; photo.clear(k); photo.src[k] = null;
     const inp = document.querySelector('#pp input[type=file][data-k="' + k + '"]'); if (inp) inp.value = '';
   });
   rs.oninput = () => { photo.st.strength = rs.value / 100; document.getElementById('v_str').textContent = rs.value; photo.save && photo.save(); };
@@ -646,7 +680,7 @@ function setPhotoMode(on){
   ci.onchange = () => { photo.st.invert = ci.checked; photo.save && photo.save(); };
   document.querySelectorAll('#pp input[type=file][data-k]').forEach(inp => inp.onchange = async () => {
     const f = inp.files && inp.files[0]; if (!f || !photo.ok) return;
-    try{ const im = await blobToImg(f); photo.setImage(inp.dataset.k, im); photo.dbPut(inp.dataset.k, f); }
+    try{ const im = await blobToImg(f); photo.setImage(inp.dataset.k, im); photo.src[inp.dataset.k] = f; }
     catch(e){ msg('Не вдалося прочитати зображення'); }
   });
   document.getElementById('photoBtn').onclick = () => setPhotoMode(!photo.st.on);
@@ -654,9 +688,127 @@ function setPhotoMode(on){
   document.getElementById('p_close').onclick = () => { pp.style.display = 'none'; };
   document.getElementById('p_on').onclick = () => { pp.style.display = 'none'; setPhotoMode(true); };
   document.getElementById('p_demo').onclick = () => { if (!photo.ok) return; makeDemo(); pp.style.display = 'none'; setPhotoMode(true); };
-  // відновлення збережених зображень
-  (async () => { if (!photo.ok) return;
-    for (const k of ['bg','bgd','ch','chd']){ const b = await photo.dbGet(k); if (b){ try{ photo.setImage(k, await blobToImg(b)); }catch(_){} } }
+})();
+const KEYS = ['bg','bgd','ch','chd','v1','v2'];
+(function wireGallery(){
+  if (!photo.ok) return;
+  const gal = document.getElementById('gal'), grid = document.getElementById('galGrid'), info = document.getElementById('galInfo');
+  let dbp = null, cur = null;
+  const open = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('pv_gallery', 1);
+    r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('meta', { keyPath:'id' }); d.createObjectStore('files'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const rq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const store = {
+    async list(){ const db = await open(); const all = await rq(db.transaction('meta').objectStore('meta').getAll()); return all.sort((a, b) => b.created - a.created); },
+    async put(meta, files){ const db = await open(); await new Promise((res, rej) => {
+      const t = db.transaction(['meta', 'files'], 'readwrite'); t.objectStore('meta').put(meta); const fs = t.objectStore('files');
+      for (const k of KEYS){ if (files[k]) fs.put(files[k], meta.id + ':' + k); else fs.delete(meta.id + ':' + k); }
+      t.oncomplete = res; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); },
+    async files(id){ const db = await open(); const fs = db.transaction('files').objectStore('files');
+      const vals = await Promise.all(KEYS.map(k => rq(fs.get(id + ':' + k)))); const o = {}; KEYS.forEach((k, i) => o[k] = vals[i] || null); return o; },
+    async remove(id){ const db = await open(); await new Promise((res, rej) => {
+      const t = db.transaction(['meta', 'files'], 'readwrite'); t.objectStore('meta').delete(id);
+      for (const k of KEYS) t.objectStore('files').delete(id + ':' + k); t.oncomplete = res; t.onerror = () => rej(t.error); }); },
+    async rename(id, name){ const db = await open(); const m = await rq(db.transaction('meta').objectStore('meta').get(id)); if (!m) return; m.name = name;
+      await new Promise((res, rej) => { const t = db.transaction('meta', 'readwrite'); t.objectStore('meta').put(m); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+  };
+  const remember = id => { try{ if (id) localStorage.setItem('pv_last', id); else localStorage.removeItem('pv_last'); }catch(_){} };
+
+  function thumb(){
+    photo.draw(true);                                   // нейтральний ракурс для прев'ю
+    const glc = document.getElementById('gl'), W = glc.width, H = glc.height;
+    const Af = photo.vid.on ? photo.vid.A : (photo.have.bg ? photo.meta.A : photo.meta.Ac);
+    let sx = 0, sy = 0, cw = W, ch = H;
+    if (!photo.st.fill && Af > 0){                       // обрізаємо порожні поля навколо кадру
+      if (W / H > Af){ cw = Math.round(H * Af); sx = Math.round((W - cw) / 2); }
+      else { ch = Math.round(W / Af); sy = Math.round((H - ch) / 2); }
+    }
+    const tw = 220, th = Math.max(60, Math.min(330, Math.round(tw * ch / cw)));
+    const c = document.createElement('canvas'); c.width = tw; c.height = th;
+    c.getContext('2d').drawImage(glc, sx, sy, cw, ch, 0, 0, tw, th);
+    return c.toDataURL('image/jpeg', 0.75);
+  }
+  async function save(name, overwriteId){
+    const files = {}; let n = 0, size = 0;
+    for (const k of KEYS){ const b = photo.src[k]; files[k] = b || null; if (b){ n++; size += b.size || 0; } }
+    if (!n){ msg('Нічого зберігати: спершу завантаж зображення або відео'); return null; }
+    const old = overwriteId ? (await store.list()).find(m => m.id === overwriteId) : null;
+    const meta = {
+      id: old ? old.id : 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      name: name || (old ? old.name : 'Сцена ' + new Date().toLocaleDateString('uk-UA')),
+      created: old ? old.created : Date.now(), updated: Date.now(), thumb: thumb(), size,
+      kinds: { vid: !!files.v1, ch: !!files.ch },
+      settings: { strength:photo.st.strength, bias:photo.st.bias, invert:photo.st.invert, fill:photo.st.fill, bgc:photo.st.bgc, mask:photo.st.mask, vmode:photo.st.vmode }
+    };
+    try{ await store.put(meta, files); }catch(e){ msg('Не вдалося зберегти (мало місця?) ' + ((e && e.name) || '')); return null; }
+    try{ if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(_){}
+    cur = meta.id; remember(cur);
+    return meta;
+  }
+  async function load(id){
+    const meta = (await store.list()).find(m => m.id === id); if (!meta) return false;
+    const f = await store.files(id);
+    photo.resetAll();
+    Object.assign(photo.st, meta.settings || {}); photo.save && photo.save(); syncPanel();
+    for (const k of ['bg', 'bgd', 'ch', 'chd']) if (f[k]){ try{ photo.setImage(k, await blobToImg(f[k])); photo.src[k] = f[k]; }catch(_){} }
+    for (const k of ['v1', 'v2']) if (f[k]){ try{ await photo.setVideo(f[k], k); photo.src[k] = f[k]; }catch(_){ msg('Не вдалося відкрити відео зі сцени'); } }
+    cur = id; remember(id);
+    return true;
+  }
+  const btn = (t, fn) => { const b = document.createElement('button'); b.textContent = t; b.onclick = fn; return b; };
+  async function openScene(id){
+    try{ if (await load(id)){ gal.style.display = 'none'; setPhotoMode(true); } }
+    catch(e){ msg('Не вдалося відкрити сцену'); }
+  }
+  async function render(){
+    const items = await store.list(); grid.textContent = '';
+    if (!items.length){ const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'Поки порожньо. Завантаж зображення або відео у «Фото ⚙» і натисни «Зберегти в галерею».'; grid.appendChild(e); }
+    for (const m of items){
+      const card = document.createElement('div'); card.className = 'card' + (m.id === cur ? ' cur' : '');
+      const img = document.createElement('img'); img.src = m.thumb; img.alt = ''; img.onclick = () => openScene(m.id);
+      const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = m.name;
+      const mt = document.createElement('div'); mt.className = 'mt';
+      mt.textContent = [m.kinds && m.kinds.vid ? '🎬 відео' : '🖼 фото', m.kinds && m.kinds.ch ? '🧍 персонаж' : '', ((m.size || 0) / 1048576).toFixed(1) + ' МБ'].filter(Boolean).join(' · ');
+      const row = document.createElement('div'); row.className = 'ac';
+      row.append(
+        btn('Відкрити', () => openScene(m.id)),
+        btn('✎', async () => { const n = prompt('Нова назва', m.name); if (n && n.trim()){ await store.rename(m.id, n.trim().slice(0, 60)); render(); } }),
+        btn('🗑', async () => { if (confirm('Видалити «' + m.name + '»?')){ await store.remove(m.id); if (cur === m.id){ cur = null; remember(null); } render(); } })
+      );
+      card.append(img, nm, mt, row); grid.appendChild(card);
+    }
+    try{ const e = await navigator.storage.estimate(); info.textContent = 'Використано ' + (e.usage / 1048576).toFixed(0) + ' МБ' + (e.quota ? ' із ' + (e.quota / 1073741824).toFixed(1) + ' ГБ' : ''); }catch(_){ info.textContent = ''; }
+  }
+  document.getElementById('galBtn').onclick = () => { gal.style.display = 'block'; render(); };
+  document.getElementById('gal_close').onclick = () => { gal.style.display = 'none'; };
+  document.getElementById('gal_new').onclick = () => { gal.style.display = 'none'; document.getElementById('pp').style.display = 'block'; };
+  document.getElementById('sc_save').onclick = async () => {
+    const nameEl = document.getElementById('sc_name'); let over = null;
+    if (cur){ const m = (await store.list()).find(x => x.id === cur);
+      if (m && confirm('Оновити збережену сцену «' + m.name + '»?\nОК — перезаписати, Скасувати — зберегти як нову.')) over = cur; }
+    const m = await save(nameEl.value.trim().slice(0, 60), over);
+    if (m){ msg('Збережено в галереї: ' + m.name); setTimeout(() => msg(''), 3000); nameEl.value = ''; }
+  };
+  // міграція зі старого збереження + відкриття останньої сцени
+  (async () => {
+    try{
+      const old = {}; let any = false;
+      for (const k of ['bg', 'bgd', 'ch', 'chd']){ const b = await photo.dbGet(k); if (b){ old[k] = b; any = true; } }
+      if (any){
+        if (!(await store.list()).length){
+          for (const k in old){ try{ photo.setImage(k, await blobToImg(old[k])); photo.src[k] = old[k]; }catch(_){} }
+          await save('З попередньої версії');
+        }
+        for (const k of ['bg', 'bgd', 'ch', 'chd']) await photo.dbDel(k);
+      }
+    }catch(_){}
+    let last = null; try{ last = localStorage.getItem('pv_last'); }catch(_){}
+    try{
+      if (last && last !== cur){ if (await load(last)) setPhotoMode(true); }
+      else if (cur) setPhotoMode(true);
+    }catch(_){}
   })();
 })();
 function makeDemo(){
@@ -692,6 +844,7 @@ function makeDemo(){
   const rg = dx.createRadialGradient(450, 700, 20, 450, 700, 380); rg.addColorStop(0, 'rgb(250,250,250)'); rg.addColorStop(1, 'rgb(190,190,190)');
   body(dx, () => rg);
   photo.setImage('bg', bg); photo.setImage('bgd', bd); photo.setImage('ch', ch); photo.setImage('chd', cd);
+  [['bg', bg], ['bgd', bd], ['ch', ch], ['chd', cd]].forEach(([k, c]) => c.toBlob(b => { photo.src[k] = b; }, 'image/png'));
 }
 
 function frame(ms){
