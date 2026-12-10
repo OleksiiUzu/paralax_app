@@ -35,15 +35,25 @@ button.on{background:rgba(0,140,220,.85)}
 <div id="msg"></div>
 <div id="pp">
   <h3>Фото з глибиною</h3>
-  <small>Усе лишається на пристрої. Можна лише зображення з картою глибини, лише персонажа з картою, або обидва шари. Пропорції кожного зображення зберігаються. Персонаж — PNG із прозорістю (якщо прозорості нема, маска береться з його карти глибини).</small>
+  <small>Усе лишається на пристрої. Цільне зображення без окремого фону завантажуй у перший слот («Зображення / фон»). Можна лише зображення з картою глибини, лише персонажа з картою, або обидва шари. Пропорції кожного зображення зберігаються. Персонаж — PNG із прозорістю (якщо прозорості нема, маска береться з його карти глибини).</small>
   <div class="row"><label>Зображення / фон <span class="ok" id="ok_bg"></span> <button class="clr" data-k="bg">✕</button></label><input type="file" accept="image/*" data-k="bg"></div>
   <div class="row"><label>Карта глибини зображення/фону <span class="ok" id="ok_bgd"></span> <button class="clr" data-k="bgd">✕</button></label><input type="file" accept="image/*" data-k="bgd"></div>
   <div class="row"><label>Персонаж (PNG з прозорістю) <span class="ok" id="ok_ch"></span> <button class="clr" data-k="ch">✕</button></label><input type="file" accept="image/*" data-k="ch"></div>
   <div class="row"><label>Карта глибини персонажа <span class="ok" id="ok_chd"></span> <button class="clr" data-k="chd">✕</button></label><input type="file" accept="image/*" data-k="chd"></div>
+  <div class="row"><label>Відео (замінює фон) <span class="ok" id="ok_v1"></span> <button class="clr" data-v="v1">✕</button></label><input type="file" accept="video/*" data-v="v1">
+    <label style="margin-top:10px">Формат глибини відео</label>
+    <select id="vmode" style="width:100%;padding:8px;background:#0b1730;color:#fff;border:1px solid rgba(120,200,255,.55);border-radius:8px">
+      <option value="two">Два файли: відео + відео глибини</option>
+      <option value="sbs">Один файл: колір ліворуч, глибина праворуч</option>
+      <option value="tb">Один файл: колір зверху, глибина знизу</option>
+    </select>
+    <small>Звук вимкнено, відео зациклене. Відео не зберігається між запусками — обирай його щоразу. Краще до 1080p.</small></div>
+  <div class="row" id="rowV2"><label>Відео глибини (окремим файлом) <span class="ok" id="ok_v2"></span> <button class="clr" data-v="v2">✕</button></label><input type="file" accept="video/*" data-v="v2"><small>Має бути такої ж довжини й частоти кадрів, що й відео.</small></div>
   <div class="row">
     <label>Сила ефекту: <b id="v_str">100</b>%</label><input type="range" id="r_str" min="0" max="200" step="5" value="100">
     <label style="margin-top:10px">Персонаж ближче/далі: <b id="v_bias">0</b></label><input type="range" id="r_bias" min="-30" max="30" step="1" value="0">
     <label style="margin-top:10px"><input type="checkbox" id="c_inv"> Інвертувати глибину (білий = далеко)</label>
+    <label style="margin-top:10px"><input type="checkbox" id="c_mask"> Маска персонажа з карти глибини (темні ділянки = прозорі; лише для персонажа без прозорості)</label>
     <label style="margin-top:10px"><input type="checkbox" id="c_fill"> Заповнювати екран (обрізає краї; інакше показується все зображення)</label>
     <label style="margin-top:10px">Колір вільного місця <input type="color" id="c_bgc" value="#000000" style="vertical-align:middle"></label>
   </div>
@@ -359,12 +369,12 @@ const photo = (() => {
   const glc = document.getElementById('gl');
   let gl = null;
   try{ gl = glc.getContext('webgl', { alpha:false, antialias:false, premultipliedAlpha:false }); }catch(_){ gl = null; }
-  const st = { on:false, strength:1, bias:0, invert:false, fill:false, bgc:'#000000' };
+  const st = { on:false, strength:1, bias:0, invert:false, fill:false, bgc:'#000000', mask:false, vmode:'two' };
   try{ const o = JSON.parse(localStorage.getItem('pv_photo') || '{}');
        if (typeof o.strength === 'number') st.strength = o.strength;
        if (typeof o.bias === 'number') st.bias = o.bias;
-       st.invert = !!o.invert; st.fill = !!o.fill; if (typeof o.bgc === 'string') st.bgc = o.bgc; }catch(_){}
-  const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, bias:st.bias, invert:st.invert, fill:st.fill, bgc:st.bgc })); }catch(_){} };
+       st.invert = !!o.invert; st.fill = !!o.fill; st.mask = !!o.mask; if (typeof o.bgc === 'string') st.bgc = o.bgc; if (['two','sbs','tb'].includes(o.vmode)) st.vmode = o.vmode; }catch(_){}
+  const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, bias:st.bias, invert:st.invert, fill:st.fill, bgc:st.bgc, mask:st.mask, vmode:st.vmode })); }catch(_){} };
   const api = { st, ok: !!gl, have:{ bg:false, bgd:false, ch:false, chd:false }, meta:{ A:1, Ac:1, hasAlpha:false } };
   if (!gl) return api;
 
@@ -373,15 +383,21 @@ void main(){ vUv = aPos*0.5+0.5; gl_Position = vec4(aPos,0.0,1.0); }`;
   const FS = `precision highp float;
 varying vec2 vUv;
 uniform sampler2D uImg; uniform sampler2D uDep;
-uniform float uScreenA, uFrameA, uFill, uZoom, uInvert, uBias, uChar, uHasAlpha;
+uniform float uScreenA, uFrameA, uFill, uZoom, uInvert, uBias, uChar, uHasAlpha, uMask;
 uniform vec2 uP; uniform vec2 uSize;
-float rawH(vec2 tc){ float h = texture2D(uDep, clamp(tc,0.0,1.0)).r; return uInvert > 0.5 ? 1.0 - h : h; }
+uniform vec4 uImgRect; uniform vec4 uDepRect;
+vec2 mapI(vec2 tc){ return clamp(tc, 0.002, 0.998) * uImgRect.zw + uImgRect.xy; }
+vec2 mapD(vec2 tc){ return clamp(tc, 0.002, 0.998) * uDepRect.zw + uDepRect.xy; }
+bool maskOn(){ return uChar > 0.5 && (uHasAlpha > 0.5 || uMask > 0.5); }
+float rawH(vec2 tc){ float h = texture2D(uDep, mapD(tc)).r; return uInvert > 0.5 ? 1.0 - h : h; }
 float hAt(vec2 tc){
   float h = rawH(tc);
   if (uChar > 0.5){
-    bool oob = tc.x < 0.0 || tc.x > 1.0 || tc.y < 0.0 || tc.y > 1.0;
-    float a = uHasAlpha > 0.5 ? texture2D(uImg, clamp(tc,0.0,1.0)).a : step(0.04, h);
-    if (oob || a < 0.5) return 0.0;
+    if (maskOn()){
+      bool oob = tc.x < 0.0 || tc.x > 1.0 || tc.y < 0.0 || tc.y > 1.0;
+      float a = uHasAlpha > 0.5 ? texture2D(uImg, mapI(tc)).a : step(0.04, h);
+      if (oob || a < 0.5) return 0.0;
+    }
     return clamp(0.05 + 0.95*h + uBias, 0.05, 1.0);
   }
   return h;
@@ -396,7 +412,10 @@ vec2 frameUv(){
 void main(){
   vec2 fuv = frameUv();
   vec2 base = fuv; vec2 P = uP;
-  if (uChar > 0.5){ base = (fuv - 0.5) / uSize + 0.5; P = uP / uSize; }
+  if (uChar > 0.5){
+    base = (fuv - 0.5) / uSize + 0.5; P = uP / uSize;
+    if (!maskOn() && (base.x < 0.0 || base.x > 1.0 || base.y < 0.0 || base.y > 1.0)){ gl_FragColor = vec4(0.0); return; }
+  }
   else if (fuv.x < 0.0 || fuv.x > 1.0 || fuv.y < 0.0 || fuv.y > 1.0){ gl_FragColor = vec4(0.0); return; }
   base = (base - 0.5) / uZoom + 0.5;
   const int N = 36;
@@ -413,15 +432,15 @@ void main(){
     if (hAt(tc) >= mid) lo = mid; else hi = mid;
   }
   vec2 tcH = base - P * (lo - 0.5);
-  vec4 c = texture2D(uImg, clamp(tcH, 0.0, 1.0));
-  if (uChar > 0.5){
+  vec4 c = texture2D(uImg, mapI(tcH));
+  if (maskOn()){
     bool oob = tcH.x < 0.0 || tcH.x > 1.0 || tcH.y < 0.0 || tcH.y > 1.0;
     float wall = 1.0 - smoothstep(0.10, 0.28, hAt(tcH) - lo);   // влучання у «стінку» силуету -> прозоро
     float f = (oob || lo < 0.03) ? 0.0 : wall;
     if (uHasAlpha > 0.5) gl_FragColor = vec4(c.rgb * f, c.a * f);      // premultiplied
     else { float m = step(0.04, rawH(tcH)) * f; gl_FragColor = vec4(c.rgb * m, m); }
   } else {
-    gl_FragColor = vec4(c.rgb, 1.0);
+    gl_FragColor = vec4(c.rgb, 1.0);                                   // суцільне зображення: без маски й без дірок
   }
 }`;
   function sh(type, src){ const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o);
@@ -432,7 +451,7 @@ void main(){
     gl.linkProgram(prog); if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
   }catch(err){ api.ok = false; api.err = String(err.message || err); return api; }
   gl.useProgram(prog);
-  ['uImg','uDep','uScreenA','uFrameA','uFill','uZoom','uInvert','uBias','uChar','uHasAlpha','uP','uSize'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  ['uImg','uDep','uScreenA','uFrameA','uFill','uZoom','uInvert','uBias','uChar','uHasAlpha','uMask','uP','uSize','uImgRect','uDepRect'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
@@ -444,7 +463,7 @@ void main(){
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128,128,128,255]));
     return t;
   }
-  const tex = { bg:mkTex(), bgd:mkTex(), ch:mkTex(), chd:mkTex() };
+  const tex = { bg:mkTex(), bgd:mkTex(), ch:mkTex(), chd:mkTex(), vid:mkTex(), vidd:mkTex() };
   const MAXS = Math.min(2048, gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048);
 
   api.setImage = function(key, img){
@@ -467,15 +486,72 @@ void main(){
     const ok = document.getElementById('ok_' + key); if (ok) ok.textContent = '✓ ' + c.width + '×' + c.height;
   };
 
-  function layer(img, dep, isChar, A, Af, P, zoom, size){
+  function layer(img, dep, isChar, A, Af, P, zoom, size, ir, dr){
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img); gl.uniform1i(U.uImg, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, dep); gl.uniform1i(U.uDep, 1);
     gl.uniform1f(U.uScreenA, A); gl.uniform1f(U.uFrameA, Af); gl.uniform1f(U.uFill, st.fill ? 1 : 0); gl.uniform1f(U.uZoom, zoom);
     gl.uniform1f(U.uInvert, st.invert ? 1 : 0); gl.uniform1f(U.uBias, st.bias); gl.uniform1f(U.uChar, isChar ? 1 : 0);
-    gl.uniform1f(U.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform2f(U.uP, P[0], P[1]); gl.uniform2f(U.uSize, size[0], size[1]);
+    gl.uniform1f(U.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform1f(U.uMask, st.mask ? 1 : 0);
+    gl.uniform2f(U.uP, P[0], P[1]); gl.uniform2f(U.uSize, size[0], size[1]);
+    gl.uniform4f(U.uImgRect, ir[0], ir[1], ir[2], ir[3]); gl.uniform4f(U.uDepRect, dr[0], dr[1], dr[2], dr[3]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
   function hex2rgb(h){ const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(h || ''); return m ? [parseInt(m[1],16)/255, parseInt(m[2],16)/255, parseInt(m[3],16)/255] : [0,0,0]; }
+
+  /* ---------- ВІДЕО ---------- */
+  const V = api.vid = { on:false, A:1, v1:null, v2:null, u1:null, u2:null, lt1:-1, lt2:-1 };
+  function refreshVid(){
+    V.on = !!V.v1;
+    if (V.v1 && V.v1.videoWidth){
+      const w = V.v1.videoWidth, h = V.v1.videoHeight;
+      V.A = st.vmode === 'sbs' ? (w / 2) / h : st.vmode === 'tb' ? w / (h / 2) : w / h;
+    }
+    const ok = document.getElementById('ok_v1'); if (ok) ok.textContent = V.v1 ? '✓ ' + V.v1.videoWidth + '×' + V.v1.videoHeight : '';
+    const ok2 = document.getElementById('ok_v2'); if (ok2) ok2.textContent = V.v2 ? '✓ ' + V.v2.videoWidth + '×' + V.v2.videoHeight : '';
+  }
+  api.refreshVid = refreshVid;
+  api.setVideo = async function(file, which){
+    const el = document.createElement('video');
+    el.muted = true; el.loop = true; el.playsInline = true; el.setAttribute('playsinline', ''); el.preload = 'auto';
+    const url = URL.createObjectURL(file); el.src = url;
+    await new Promise((res, rej) => { el.onloadedmetadata = res; el.onerror = () => rej(new Error('video')); });
+    const old = V[which]; if (old){ old.pause(); old.removeAttribute('src'); old.load(); URL.revokeObjectURL(V[which === 'v1' ? 'u1' : 'u2']); }
+    V[which] = el; V[which === 'v1' ? 'u1' : 'u2'] = url;
+    V[which === 'v1' ? 'lt1' : 'lt2'] = -1; refreshVid();
+    if (st.on) api.playVideos(true);
+  };
+  api.clearVideo = function(which){
+    const el = V[which]; if (!el) return;
+    el.pause(); el.removeAttribute('src'); el.load(); URL.revokeObjectURL(V[which === 'v1' ? 'u1' : 'u2']);
+    V[which] = null; V[which === 'v1' ? 'u1' : 'u2'] = null; refreshVid();
+  };
+  api.playVideos = function(on){
+    for (const v of [V.v1, (st.vmode === 'two' ? V.v2 : null)]){
+      if (!v) continue;
+      if (on){ const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); } else v.pause();
+    }
+  };
+  function uploadVid(){
+    const up = (t, v, key) => {
+      if (!v || v.readyState < 2 || !v.videoWidth) return;
+      if (v.currentTime === V[key]) return;          // той самий кадр — не завантажуємо знову
+      V[key] = v.currentTime;
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    };
+    up(tex.vid, V.v1, 'lt1');
+    if (st.vmode === 'two' && V.v2){
+      up(tex.vidd, V.v2, 'lt2');
+      // синхронізація глибини з відео
+      if (V.v1 && !V.v2.seeking && V.v1.readyState >= 2){
+        const d = V.v2.currentTime - V.v1.currentTime;
+        if (Math.abs(d) > 0.25) V.v2.currentTime = V.v1.currentTime;
+        else V.v2.playbackRate = clamp(1 - d * 0.8, 0.85, 1.15);
+      }
+    }
+  }
+
   api.draw = function(){
     const dpr = Math.min(devicePixelRatio || 1, 1.5);
     const w = Math.max(2, Math.round(innerWidth * dpr)), h = Math.max(2, Math.round(innerHeight * dpr));
@@ -484,17 +560,24 @@ void main(){
     const bc = hex2rgb(st.bgc); gl.clearColor(bc[0], bc[1], bc[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(prog);
     const have = api.have, A = w / h;
-    if (!have.bg && !have.ch) return;
-    const Af = have.bg ? api.meta.A : api.meta.Ac;               // «кадр» = фон, а якщо його нема — персонаж
-    const mag = 0.10 * st.strength;                               // різниця зсувів near/far при повному нахилі
-    const sq = Math.sqrt(Af);                                     // однаковий зсув в пікселях по обох осях
+    const haveBg = V.on || have.bg;
+    if (!haveBg && !have.ch) return;
+    if (V.on) uploadVid();
+    const Af = V.on ? V.A : (have.bg ? api.meta.A : api.meta.Ac);   // «кадр» = відео/фон, а якщо їх нема — персонаж
+    const mag = 0.10 * st.strength;                                   // різниця зсувів near/far при повному нахилі
+    const sq = Math.sqrt(Af);                                         // однаковий зсув в пікселях по обох осях
     const P = [ -(S.ex / RANGE) * mag / sq, -(S.ey / RANGE) * mag * sq ];
     const zoom = st.fill ? 1 / (1 - clamp(Math.max(Math.abs(P[0]), Math.abs(P[1])) * 2, 0, 0.6)) : 1;
-    let size = [1, 1];                                            // прямокутник персонажа в межах кадру (без розтягування)
-    if (have.bg && have.ch){ const Ac = api.meta.Ac; size = Ac >= Af ? [1, Af / Ac] : [Ac / Af, 1]; }
+    let size = [1, 1];                                                // прямокутник персонажа в межах кадру (без розтягування)
+    if (haveBg && have.ch){ const Ac = api.meta.Ac; size = Ac >= Af ? [1, Af / Ac] : [Ac / Af, 1]; }
+    const FULL = [0, 0, 1, 1];
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    if (have.bg) layer(tex.bg, tex.bgd, false, A, Af, P, zoom, [1, 1]);
-    if (have.ch) layer(tex.ch, tex.chd, true,  A, Af, P, zoom, size);
+    if (V.on){
+      if (st.vmode === 'sbs')      layer(tex.vid, tex.vid,  false, A, Af, P, zoom, [1,1], [0,0,0.5,1],   [0.5,0,0.5,1]);
+      else if (st.vmode === 'tb')  layer(tex.vid, tex.vid,  false, A, Af, P, zoom, [1,1], [0,0.5,1,0.5], [0,0,1,0.5]);
+      else                         layer(tex.vid, tex.vidd, false, A, Af, P, zoom, [1,1], FULL, FULL);
+    } else if (have.bg) layer(tex.bg, tex.bgd, false, A, Af, P, zoom, [1,1], FULL, FULL);
+    if (have.ch) layer(tex.ch, tex.chd, true, A, Af, P, zoom, size, FULL, FULL);
   };
   api.clear = function(key){
     api.have[key] = false;
@@ -522,7 +605,8 @@ function setPhotoMode(on){
   document.getElementById('gl').style.display = on ? 'block' : 'none';
   cv.style.display = on ? 'none' : 'block';
   document.getElementById('photoBtn').classList.toggle('on', on);
-  if (on && !photo.have.bg && !photo.have.ch){ msg('Спершу завантаж зображення і карту глибини (Фото ⚙)'); document.getElementById('pp').style.display = 'block'; }
+  if (photo.playVideos) photo.playVideos(on);
+  if (on && !photo.have.bg && !photo.have.ch && !photo.vid.on){ msg('Спершу завантаж зображення або відео з картою глибини (Фото ⚙)'); document.getElementById('pp').style.display = 'block'; }
 }
 (function wirePhotoUI(){
   const pp = document.getElementById('pp');
@@ -534,14 +618,33 @@ function setPhotoMode(on){
   cf.checked = photo.st.fill; cb.value = photo.st.bgc;
   cf.onchange = () => { photo.st.fill = cf.checked; photo.save && photo.save(); };
   cb.oninput = () => { photo.st.bgc = cb.value; photo.save && photo.save(); };
-  document.querySelectorAll('#pp .clr').forEach(b => b.onclick = () => {
+  const cm = document.getElementById('c_mask'); cm.checked = photo.st.mask;
+  cm.onchange = () => { photo.st.mask = cm.checked; photo.save && photo.save(); };
+  const vm = document.getElementById('vmode'), rowV2 = document.getElementById('rowV2');
+  vm.value = photo.st.vmode; rowV2.style.display = vm.value === 'two' ? 'block' : 'none';
+  vm.onchange = () => {
+    photo.st.vmode = vm.value; photo.save && photo.save();
+    rowV2.style.display = vm.value === 'two' ? 'block' : 'none';
+    if (photo.refreshVid) photo.refreshVid();
+    if (photo.st.on && photo.playVideos){ photo.playVideos(false); photo.playVideos(true); }
+  };
+  document.querySelectorAll('#pp .clr[data-v]').forEach(b => b.onclick = () => {
+    if (!photo.ok) return; photo.clearVideo(b.dataset.v);
+    const inp = document.querySelector('#pp input[type=file][data-v="' + b.dataset.v + '"]'); if (inp) inp.value = '';
+  });
+  document.querySelectorAll('#pp input[type=file][data-v]').forEach(inp => inp.onchange = async () => {
+    const f = inp.files && inp.files[0]; if (!f || !photo.ok) return;
+    try{ await photo.setVideo(f, inp.dataset.v); msg('Відео завантажено'); setTimeout(() => msg(''), 2500); }
+    catch(e){ msg('Цей формат відео браузер не підтримує (спробуй mp4 H.264 або webm)'); }
+  });
+  document.querySelectorAll('#pp .clr[data-k]').forEach(b => b.onclick = () => {
     const k = b.dataset.k; if (!photo.ok) return; photo.clear(k); photo.dbDel(k);
     const inp = document.querySelector('#pp input[type=file][data-k="' + k + '"]'); if (inp) inp.value = '';
   });
   rs.oninput = () => { photo.st.strength = rs.value / 100; document.getElementById('v_str').textContent = rs.value; photo.save && photo.save(); };
   rb.oninput = () => { photo.st.bias = rb.value / 100;     document.getElementById('v_bias').textContent = rb.value; photo.save && photo.save(); };
   ci.onchange = () => { photo.st.invert = ci.checked; photo.save && photo.save(); };
-  document.querySelectorAll('#pp input[type=file]').forEach(inp => inp.onchange = async () => {
+  document.querySelectorAll('#pp input[type=file][data-k]').forEach(inp => inp.onchange = async () => {
     const f = inp.files && inp.files[0]; if (!f || !photo.ok) return;
     try{ const im = await blobToImg(f); photo.setImage(inp.dataset.k, im); photo.dbPut(inp.dataset.k, f); }
     catch(e){ msg('Не вдалося прочитати зображення'); }
