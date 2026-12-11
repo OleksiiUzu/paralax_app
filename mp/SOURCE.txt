@@ -1,0 +1,1 @@
+MediaPipe Face Mesh (npm @mediapipe/face_mesh 0.4.1633559619), Apache-2.0. Файли для трекінгу очей; не змінювати.

@@ -95,6 +95,7 @@ button.on{background:rgba(0,140,220,.85)}
   <button data-m="cam">Камера</button>
   <button data-m="touch">Дотик</button>
   <button id="calib">Калібрувати</button>
+  <button id="eng">Трекер: очі</button>
   <button id="photoBtn">Фото</button>
   <button id="photoCfg">Фото ⚙</button>
   <button id="galBtn">Галерея</button>
@@ -133,7 +134,7 @@ document.body.appendChild(diag);
 setInterval(() => {
   diag.textContent = 'secure=' + isSecureContext + ' proto=' + location.protocol +
     ' orient-events=' + oriCount + ' camAPI=' + !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) +
-    ' fps=' + PERF.fps.toFixed(0) + (S.mode === 'cam' ? ' trk=' + camStat.fps.toFixed(0) : '') + ((typeof photo !== 'undefined' && photo.st.on) ? ' q=' + (PERF.quality === 'auto' ? PERF.scale.toFixed(2) + '/' + PERF.steps : PERF.quality) : '') +
+    ' fps=' + PERF.fps.toFixed(0) + (S.mode === 'cam' ? ' trk=' + camStat.fps.toFixed(0) + ' ' + (lastEng || '-') : '') + ((typeof photo !== 'undefined' && photo.st.on) ? ' q=' + (PERF.quality === 'auto' ? PERF.scale.toFixed(2) + '/' + PERF.steps : PERF.quality) : '') +
     (isSecureContext ? '' : ' → ПОТРІБЕН https або localhost, див. інструкцію');
 }, 500);
 const BASE_Z = 5, DEPTH = 7, K = 7;
@@ -206,6 +207,8 @@ tg.imageSmoothingQuality = 'high';
 const skinW = new Float32Array(TW * TH);
 const SKIN = { cb:102, cr:153 }, SIG = 14;
 const camStat = { fps:0, n:0, t:0 };
+let camEng = 'eyes'; try{ camEng = localStorage.getItem('pv_eng') === 'skin' ? 'skin' : 'eyes'; }catch(_){}
+let fm = null, fmReady = false, fmFail = false, fmLoading = null, fmRes = null, lastEng = '';
 let camLast = null;           // останнє положення (у пікселях дзеркального кадру) для просторового пріоритету
 let camT = 0, camVx = 0, camVy = 0, camPx = 0, camPy = 0;
 
@@ -226,6 +229,51 @@ class OneEuro{
 }
 const FX = new OneEuro(1.2, 30), FY = new OneEuro(1.2, 30), FS = new OneEuro(0.5, 4);
 
+/* ---- Трекінг очей: MediaPipe Face Mesh (локальні файли в папці mp/) ---- */
+function loadScript(src){
+  return new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = () => rej(new Error('не завантажився ' + src)); document.head.appendChild(el); });
+}
+function initEyes(){
+  if (fmReady) return Promise.resolve(true);
+  if (fmFail) return Promise.resolve(false);
+  if (!fmLoading) fmLoading = (async () => {
+    await loadScript('mp/face_mesh.js');
+    const m = new FaceMesh({ locateFile: f => 'mp/' + f });
+    m.setOptions({ maxNumFaces:1, refineLandmarks:false, minDetectionConfidence:.5, minTrackingConfidence:.5, selfieMode:false });
+    m.onResults(r => { fmRes = r; });
+    await m.initialize();
+    fm = m; fmReady = true; return true;
+  })().catch(e => { fmFail = true; console.warn('eyes init', e); return false; });
+  return fmLoading;
+}
+/* Центри очей = середина між кутиками ока (не залежить від того, куди дивляться зіниці); масштаб = відстань між очима у 3D */
+async function eyeTrack(){
+  fmRes = null;
+  await fm.send({ image: vid });
+  const L = fmRes && fmRes.multiFaceLandmarks && fmRes.multiFaceLandmarks[0];
+  if (!L) return null;
+  const vw = vid.videoWidth || 320, vh = vid.videoHeight || 240;
+  const c = (i, j) => ({ x:(L[i].x + L[j].x)/2, y:(L[i].y + L[j].y)/2, z:(L[i].z + L[j].z)/2 });
+  const a = c(33, 133), b = c(362, 263);
+  const mx = (a.x + b.x)/2, my = (a.y + b.y)/2;
+  const ipd = Math.hypot((a.x-b.x)*vw, (a.y-b.y)*vh, (a.z-b.z)*vw) / vw;
+  if (!(ipd > .01)) return null;
+  return { nx: .5 - mx, ny: my - .5, s: ipd };
+}
+function camReset(){
+  camRef = null; camInit = null; camLast = null; camLost = 0;
+  FX.reset(); FY.reset(); FS.reset();
+  camPx = camPy = camVx = camVy = 0; S.tx = S.ty = 0;
+}
+function engInfo(){
+  if (camEng === 'eyes'){
+    if (fmReady) return 'Камера: трекінг очей';
+    if (fmFail) return 'Модель очей не завантажилась (папка mp/ у репозиторії?): працює трекінг за кольором шкіри';
+    return 'Камера: завантажую модель очей… поки працює трекінг за кольором шкіри';
+  }
+  return fd ? 'Камера: детектор обличчя' : 'Камера: трекінг за кольором шкіри (дивись у камеру, світло спереду)';
+}
+
 async function startCam(){
   try{
     stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'user', width:{ ideal:320 }, height:{ ideal:240 }, frameRate:{ ideal:30 } }, audio:false });
@@ -234,7 +282,9 @@ async function startCam(){
     if ('FaceDetector' in window){ try{ fd = new FaceDetector({ fastMode:true, maxDetectedFaces:1 }); }catch(_){ fd = null; } }
     camRun = true; camRef = null; camInit = null; camLast = null; camLost = 0;
     FX.reset(); FY.reset(); FS.reset();
-    msg(fd ? 'Камера: детектор обличчя' : 'Камера: трекінг за кольором шкіри (дивись у камеру, світло спереду)');
+    lastEng = '';
+    msg(engInfo()); diagKeep = true;
+    if (camEng === 'eyes') initEyes().then(() => { if (camRun) { msg(engInfo()); diagKeep = true; } });
     camSchedule();
   }catch(e){
     setMode('gyro');
@@ -318,7 +368,9 @@ async function trackStep(){
   if (!camRun || S.mode !== 'cam' || camBusy) return;
   camBusy = true;
   try{
-    const r = fd ? await faceTrack() : skinTrack();
+    const eng = (camEng === 'eyes' && fmReady) ? 'eyes' : (fd ? 'face' : 'skin');
+    if (eng !== lastEng){ if (lastEng) camReset(); lastEng = eng; }   // інша система координат: нейтраль береться заново
+    const r = eng === 'eyes' ? await eyeTrack() : eng === 'face' ? await faceTrack() : skinTrack();
     const t = performance.now();
     if (r){
       camLost = 0; onSample(r, t);
@@ -359,6 +411,16 @@ document.getElementById('calib').onclick = () => { if (nCur) w0 = nCur.slice(); 
 document.getElementById('auto').onclick = e => { autoC = !autoC; e.target.classList.toggle('on', autoC); msg('Авто-центр: ' + (autoC ? 'увімк (повільно повертає нейтраль, коли телефон нерухомий)' : 'вимк')); setTimeout(() => msg(''), 3000); };
 let lastTap = 0;
 addEventListener('pointerdown', () => { const t = performance.now(); if (t - lastTap < 300 && S.mode === 'gyro') document.getElementById('calib').click(); lastTap = t; });
+const engBtn = document.getElementById('eng');
+function engLabel(){ engBtn.textContent = 'Трекер: ' + (camEng === 'eyes' ? 'очі' : 'шкіра'); engBtn.classList.toggle('on', camEng === 'eyes'); }
+engLabel();
+engBtn.onclick = () => {
+  camEng = camEng === 'eyes' ? 'skin' : 'eyes';
+  try{ localStorage.setItem('pv_eng', camEng); }catch(_){}
+  engLabel();
+  if (S.mode === 'cam'){ if (camEng === 'eyes') initEyes().then(() => { if (S.mode === 'cam') msg(engInfo()); }); msg(engInfo()); }
+  else msg('Трекер для камери: ' + (camEng === 'eyes' ? 'очі' : 'шкіра') + ' (працює в режимі «Камера»)');
+};
 document.getElementById('invx').onclick = e => { S.invx = !S.invx; e.target.classList.toggle('on', S.invx); };
 document.getElementById('invy').onclick = e => { S.invy = !S.invy; e.target.classList.toggle('on', S.invy); };
 document.getElementById('full').onclick = () => {
