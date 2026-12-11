@@ -84,9 +84,9 @@ button.on{background:rgba(0,140,220,.85)}
     <label style="margin-top:10px"><input type="checkbox" id="c_fill"> Заповнювати екран (обрізає краї; інакше показується все зображення)</label>
     <label style="margin-top:10px">Колір вільного місця <input type="color" id="c_bgc" value="#000000" style="vertical-align:middle"></label>
   </div>
-  <div class="row"><label>Зберегти цю сцену в галерею (зображення/відео + налаштування)</label>
+  <div class="row"><label>Зберегти як сцену в галерею (одне зображення/відео з глибиною + налаштування)</label>
     <input type="text" id="sc_name" maxlength="60" placeholder="Назва (необов'язково)" style="width:100%;padding:9px;background:#0b1730;color:#fff;border:1px solid rgba(120,200,255,.55);border-radius:8px;font-size:15px">
-    <div style="margin-top:8px"><button id="sc_save">Зберегти в галерею</button></div></div>
+    <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap"><button id="sc_save">Зберегти як нову</button><button id="sc_upd" style="display:none"></button></div><small id="sc_cnt"></small></div>
   <div style="display:flex;gap:8px;flex-wrap:wrap"><button id="p_demo">Демо</button><button id="p_on">Показати</button><button id="p_close">Закрити</button></div>
 </div>
 <button id="toggle">⚙</button>
@@ -133,7 +133,7 @@ document.body.appendChild(diag);
 setInterval(() => {
   diag.textContent = 'secure=' + isSecureContext + ' proto=' + location.protocol +
     ' orient-events=' + oriCount + ' camAPI=' + !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) +
-    ' fps=' + PERF.fps.toFixed(0) + ((typeof photo !== 'undefined' && photo.st.on) ? ' q=' + (PERF.quality === 'auto' ? PERF.scale.toFixed(2) + '/' + PERF.steps : PERF.quality) : '') +
+    ' fps=' + PERF.fps.toFixed(0) + (S.mode === 'cam' ? ' trk=' + camStat.fps.toFixed(0) : '') + ((typeof photo !== 'undefined' && photo.st.on) ? ' q=' + (PERF.quality === 'auto' ? PERF.scale.toFixed(2) + '/' + PERF.steps : PERF.quality) : '') +
     (isSecureContext ? '' : ' → ПОТРІБЕН https або localhost, див. інструкцію');
 }, 500);
 const BASE_Z = 5, DEPTH = 7, K = 7;
@@ -198,19 +198,44 @@ addEventListener('pointermove', onPtr);
 addEventListener('pointerdown', onPtr);
 
 /* ---------- КАМЕРА ---------- */
-let stream = null, fd = null, camRun = false, camRef = null, sSm = null;
-const tc = document.createElement('canvas'); tc.width = 64; tc.height = 48;
+let stream = null, fd = null, camRun = false, camRef = null, camInit = null, camBusy = false, camTok = 0, camLost = 0;
+const TW = 128, TH = 96, PRED = 0.6;
+const tc = document.createElement('canvas'); tc.width = TW; tc.height = TH;
 const tg = tc.getContext('2d', { willReadFrequently:true });
+tg.imageSmoothingQuality = 'high';
+const skinW = new Float32Array(TW * TH);
+const SKIN = { cb:102, cr:153 }, SIG = 14;
+const camStat = { fps:0, n:0, t:0 };
+let camLast = null;           // останнє положення (у пікселях дзеркального кадру) для просторового пріоритету
+let camT = 0, camVx = 0, camVy = 0, camPx = 0, camPy = 0;
+
+/* Фільтр «One Euro»: сильно гладить, коли голова майже нерухома, і майже не відстає, коли рухається */
+class OneEuro{
+  constructor(mc, beta, dc = 1){ this.mc = mc; this.beta = beta; this.dc = dc; this.x = null; this.dx = 0; this.t = 0; }
+  static a(cut, dt){ const tau = 1 / (2 * Math.PI * cut); return 1 / (1 + tau / dt); }
+  reset(){ this.x = null; this.dx = 0; }
+  f(v, t){
+    if (this.x == null){ this.x = v; this.t = t; this.dx = 0; return v; }
+    const dt = Math.max(.001, Math.min(.2, (t - this.t) / 1000)); this.t = t;
+    const d = (v - this.x) / dt;
+    this.dx += (d - this.dx) * OneEuro.a(this.dc, dt);
+    const cut = this.mc + this.beta * Math.abs(this.dx);
+    this.x += (v - this.x) * OneEuro.a(cut, dt);
+    return this.x;
+  }
+}
+const FX = new OneEuro(1.2, 30), FY = new OneEuro(1.2, 30), FS = new OneEuro(0.5, 4);
 
 async function startCam(){
   try{
-    stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'user', width:320, height:240 }, audio:false });
+    stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'user', width:{ ideal:320 }, height:{ ideal:240 }, frameRate:{ ideal:30 } }, audio:false });
     vid.srcObject = stream; await vid.play();
     vid.style.display = 'block';
     if ('FaceDetector' in window){ try{ fd = new FaceDetector({ fastMode:true, maxDetectedFaces:1 }); }catch(_){ fd = null; } }
-    camRun = true; camRef = null; sSm = null;
+    camRun = true; camRef = null; camInit = null; camLast = null; camLost = 0;
+    FX.reset(); FY.reset(); FS.reset();
     msg(fd ? 'Камера: детектор обличчя' : 'Камера: трекінг за кольором шкіри (дивись у камеру, світло спереду)');
-    trackLoop();
+    camSchedule();
   }catch(e){
     setMode('gyro');
     msg('Камера недоступна: ' + (e.name || '') + ' ' + (e.message || '') + (isSecureContext ? '' : ' (небезпечний контекст: ' + location.protocol + ')'));
@@ -218,35 +243,53 @@ async function startCam(){
   }
 }
 function stopCam(){
-  camRun = false;
+  camRun = false; camTok++;
   if (stream){ stream.getTracks().forEach(t => t.stop()); stream = null; }
   vid.style.display = 'none';
 }
+/* М'яка маска шкіри: вага = гаус від відстані в CbCr до кольору шкіри, а не жорсткий поріг (немає мерехтіння на краях) */
 function skinTrack(){
-  tg.drawImage(vid, 0, 0, 64, 48);
-  const d = tg.getImageData(0, 0, 64, 48).data;
-  const pts = [];
-  for (let y = 0; y < 48; y++) for (let x = 0; x < 64; x++){
-    const i = (y*64 + x) * 4, r = d[i], gg = d[i+1], b = d[i+2];
-    if (r + gg + b < 120) continue;
-    const cb = 128 - .168736*r - .331264*gg + .5*b;
-    const cr = 128 + .5*r - .418688*gg - .081312*b;
-    if (cb > 77 && cb < 127 && cr > 133 && cr < 173) pts.push(63 - x, y); // дзеркально
+  tg.drawImage(vid, 0, 0, TW, TH);
+  const d = tg.getImageData(0, 0, TW, TH).data, W = skinW, inv = 1 / (2 * SIG * SIG);
+  let usePrior = !!camLast && camLost < 10, px = 0, py = 0, ip = 0;
+  if (usePrior){ px = camLast.x; py = camLast.y; const sp = TW * (.18 + 1.2 * camLast.s); ip = 1 / (2 * sp * sp); }
+  let sw = 0, sx = 0, sy = 0;
+  for (let y = 0; y < TH; y++){
+    for (let x = 0; x < TW; x++){
+      const j = y * TW + x, i = j * 4, r = d[i], g = d[i+1], b = d[i+2];
+      if (r + g + b < 90){ W[j] = 0; continue; }
+      const dcb = 128 - .168736*r - .331264*g + .5*b - SKIN.cb, dcr = 128 + .5*r - .418688*g - .081312*b - SKIN.cr;
+      let w = Math.exp(-(dcb*dcb + dcr*dcr) * inv);
+      if (w < .12){ W[j] = 0; continue; }
+      const xm = TW - 1 - x;                       // дзеркально
+      if (usePrior){ const ex = xm - px, ey = y - py; w *= Math.exp(-(ex*ex + ey*ey) * ip); }
+      W[j] = w; sw += w; sx += w * xm; sy += w * y;
+    }
   }
-  const n = pts.length / 2;
-  if (n < 40) return null;
-  let mx = 0, my = 0;
-  for (let i = 0; i < pts.length; i += 2){ mx += pts[i]; my += pts[i+1]; }
-  mx /= n; my /= n;
-  let vx = 0, vy = 0;
-  for (let i = 0; i < pts.length; i += 2){ vx += (pts[i]-mx)**2; vy += (pts[i+1]-my)**2; }
-  const sx = Math.sqrt(vx/n) * 2, sy = Math.sqrt(vy/n) * 2;
-  let cx = 0, cy = 0, c = 0;
-  for (let i = 0; i < pts.length; i += 2){
-    if (Math.abs(pts[i]-mx) < sx && Math.abs(pts[i+1]-my) < sy){ cx += pts[i]; cy += pts[i+1]; c++; }
+  if (sw < TW * TH * .006) return null;
+  let mx = sx / sw, my = sy / sw, vx = 0, vy = 0;
+  for (let y = 0; y < TH; y++) for (let x = 0; x < TW; x++){
+    const w = W[y*TW + x]; if (!w) continue;
+    const xm = TW - 1 - x; vx += w * (xm-mx)*(xm-mx); vy += w * (y-my)*(y-my);
   }
-  if (c < 20) return null;
-  return { nx: cx/c/64 - .5, ny: cy/c/48 - .5, s: Math.sqrt(c / (64*48)) };
+  const lx = 2.2 * Math.sqrt(vx / sw), ly = 2.2 * Math.sqrt(vy / sw);
+  let w2 = 0, cx = 0, cy = 0, scb = 0, scr = 0, sc = 0;
+  for (let y = 0; y < TH; y++) for (let x = 0; x < TW; x++){
+    const j = y*TW + x, w = W[j]; if (!w) continue;
+    const xm = TW - 1 - x;
+    if (Math.abs(xm - mx) > lx || Math.abs(y - my) > ly) continue;
+    w2 += w; cx += w * xm; cy += w * y;
+    if (w > .5){ const i = j*4, r = d[i], g = d[i+1], b = d[i+2]; scb += 128 - .168736*r - .331264*g + .5*b; scr += 128 + .5*r - .418688*g - .081312*b; sc++; }
+  }
+  if (w2 < TW * TH * .005) return null;
+  if (sc > 60){            // повільна адаптація до кольору шкіри/світла, у безпечних межах
+    SKIN.cb += clamp(scb / sc - SKIN.cb, -2, 2) * .03; SKIN.cb = clamp(SKIN.cb, 92, 112);
+    SKIN.cr += clamp(scr / sc - SKIN.cr, -2, 2) * .03; SKIN.cr = clamp(SKIN.cr, 143, 163);
+  }
+  cx /= w2; cy /= w2;
+  const s = Math.sqrt(w2 / (TW * TH));
+  camLast = { x:cx, y:cy, s };
+  return { nx: (cx + .5) / TW - .5, ny: (cy + .5) / TH - .5, s };
 }
 async function faceTrack(){
   const f = await fd.detect(vid);
@@ -254,19 +297,49 @@ async function faceTrack(){
   const b = f[0].boundingBox, vw = vid.videoWidth || 320, vh = vid.videoHeight || 240;
   return { nx: 1 - (b.x + b.width/2)/vw - .5, ny: (b.y + b.height/2)/vh - .5, s: Math.max(.02, b.width/vw) };
 }
-async function trackLoop(){
-  if (!camRun || S.mode !== 'cam') return;
+function onSample(r, t){
+  if (!camRef){                                   // нейтраль = середнє перших кадрів
+    if (!camInit) camInit = { n:0, x:0, y:0, s:0 };
+    camInit.n++; camInit.x += r.nx; camInit.y += r.ny; camInit.s += r.s;
+    FX.f(r.nx, t); FY.f(r.ny, t); FS.f(r.s, t);
+    if (camInit.n >= 8){ camRef = { nx:camInit.x/8, ny:camInit.y/8, s:camInit.s/8 }; camInit = null; camPx = 0; camPy = 0; camT = t; }
+    return;
+  }
+  const fx = FX.f(r.nx, t), fy = FY.f(r.ny, t), fs = FS.f(r.s, t);
+  const tx = clamp((fx - camRef.nx) * K * 1.3, -3, 3);
+  const ty = clamp(-(fy - camRef.ny) * K * 1.3, -3, 3);
+  const dt = Math.max(.005, Math.min(.2, (t - camT) / 1000)), a = OneEuro.a(6, dt);
+  camVx += ((tx - camPx) / dt - camVx) * a; camVy += ((ty - camPy) / dt - camVy) * a;
+  camPx = tx; camPy = ty; camT = t;
+  S.tx = tx; S.ty = ty;
+  S.tz = clamp(BASE_Z * camRef.s / fs, 3, 9);
+}
+async function trackStep(){
+  if (!camRun || S.mode !== 'cam' || camBusy) return;
+  camBusy = true;
   try{
     const r = fd ? await faceTrack() : skinTrack();
+    const t = performance.now();
     if (r){
-      if (!camRef) camRef = { nx:r.nx, ny:r.ny, s:r.s };
-      sSm = sSm == null ? r.s : sSm + (r.s - sSm) * .15;
-      S.tx = clamp((r.nx - camRef.nx) * K * 1.3, -3, 3);
-      S.ty = clamp(-(r.ny - camRef.ny) * K * 1.3, -3, 3);
-      S.tz = clamp(BASE_Z * camRef.s / sSm, 3, 9);
-    }
+      camLost = 0; onSample(r, t);
+      camStat.n++; if (!camStat.t) camStat.t = t;
+      if (t - camStat.t >= 1000){ camStat.fps = camStat.n * 1000 / (t - camStat.t); camStat.n = 0; camStat.t = t; }
+    } else if (++camLost === 15){ FX.reset(); FY.reset(); FS.reset(); camLast = null; }
   }catch(_){ /* пропускаємо кадр */ }
-  setTimeout(trackLoop, 33);
+  camBusy = false;
+}
+/* Обробка рівно по новому кадру камери (requestVideoFrameCallback), із запасним таймером */
+function camSchedule(){
+  if (!camRun || S.mode !== 'cam') return;
+  const tok = ++camTok;
+  let done = false, wd = 0;
+  const run = () => {
+    if (done || tok !== camTok) return;
+    done = true; clearTimeout(wd);
+    trackStep().then(camSchedule, camSchedule);
+  };
+  wd = setTimeout(run, 100);
+  if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback(run); else requestAnimationFrame(run);
 }
 
 /* ---------- КЕРУВАННЯ ---------- */
@@ -282,7 +355,7 @@ function setMode(m){
   setTimeout(() => { if (S.mode === m && !diagKeep) msg(''); diagKeep = false; }, 8000);
 }
 document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => setMode(b.dataset.m));
-document.getElementById('calib').onclick = () => { if (nCur) w0 = nCur.slice(); camRef = null; sSm = null; S.tx = S.ty = 0; msg('Відкалібровано: поточне положення = нейтральне'); setTimeout(() => msg(''), 2000); };
+document.getElementById('calib').onclick = () => { if (nCur) w0 = nCur.slice(); camRef = null; camInit = null; S.tx = S.ty = 0; camPx = camPy = camVx = camVy = 0; msg('Відкалібровано: поточне положення = нейтральне'); setTimeout(() => msg(''), 2000); };
 document.getElementById('auto').onclick = e => { autoC = !autoC; e.target.classList.toggle('on', autoC); msg('Авто-центр: ' + (autoC ? 'увімк (повільно повертає нейтраль, коли телефон нерухомий)' : 'вимк')); setTimeout(() => msg(''), 3000); };
 let lastTap = 0;
 addEventListener('pointerdown', () => { const t = performance.now(); if (t - lastTap < 300 && S.mode === 'gyro') document.getElementById('calib').click(); lastTap = t; });
@@ -415,7 +488,7 @@ const photo = (() => {
        if (typeof o.bias === 'number') st.bias = o.bias;
        st.invert = !!o.invert; st.fill = !!o.fill; st.mask = !!o.mask; if (typeof o.bgc === 'string') st.bgc = o.bgc; if (['two','sbs','tb'].includes(o.vmode)) st.vmode = o.vmode; }catch(_){}
   const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, bias:st.bias, invert:st.invert, fill:st.fill, bgc:st.bgc, mask:st.mask, vmode:st.vmode })); }catch(_){} };
-  const api = { st, ok: !!gl, have:{ bg:false, bgd:false, ch:false, chd:false }, meta:{ A:1, Ac:1, hasAlpha:false }, src:{ bg:null, bgd:null, ch:null, chd:null, v1:null, v2:null } };
+  const api = { st, ok: !!gl, have:{ bg:false, bgd:false, ch:false, chd:false }, meta:{ A:1, Ac:1, hasAlpha:false }, src:{ bg:null, bgd:null, ch:null, chd:null, v1:null, v2:null }, mediaChanged:null };
   if (!gl) return api;
 
   const VS = `attribute vec2 aPos; varying vec2 vUv;
@@ -690,16 +763,16 @@ let syncPanel = () => {};
     vm.value = photo.st.vmode; rowV2.style.display = vm.value === 'two' ? 'block' : 'none';
   };
   document.querySelectorAll('#pp .clr[data-v]').forEach(b => b.onclick = () => {
-    if (!photo.ok) return; photo.clearVideo(b.dataset.v); photo.src[b.dataset.v] = null;
+    if (!photo.ok) return; photo.clearVideo(b.dataset.v); photo.src[b.dataset.v] = null; photo.mediaChanged && photo.mediaChanged();
     const inp = document.querySelector('#pp input[type=file][data-v="' + b.dataset.v + '"]'); if (inp) inp.value = '';
   });
   document.querySelectorAll('#pp input[type=file][data-v]').forEach(inp => inp.onchange = async () => {
     const f = inp.files && inp.files[0]; if (!f || !photo.ok) return;
-    try{ await photo.setVideo(f, inp.dataset.v); photo.src[inp.dataset.v] = f; msg('Відео завантажено'); setTimeout(() => msg(''), 2500); }
+    try{ await photo.setVideo(f, inp.dataset.v); photo.src[inp.dataset.v] = f; photo.mediaChanged && photo.mediaChanged(); msg('Відео завантажено'); setTimeout(() => msg(''), 2500); }
     catch(e){ msg('Цей формат відео браузер не підтримує (спробуй mp4 H.264 або webm)'); }
   });
   document.querySelectorAll('#pp .clr[data-k]').forEach(b => b.onclick = () => {
-    const k = b.dataset.k; if (!photo.ok) return; photo.clear(k); photo.src[k] = null;
+    const k = b.dataset.k; if (!photo.ok) return; photo.clear(k); photo.src[k] = null; photo.mediaChanged && photo.mediaChanged();
     const inp = document.querySelector('#pp input[type=file][data-k="' + k + '"]'); if (inp) inp.value = '';
   });
   rs.oninput = () => { photo.st.strength = rs.value / 100; document.getElementById('v_str').textContent = rs.value; photo.save && photo.save(); };
@@ -707,7 +780,7 @@ let syncPanel = () => {};
   ci.onchange = () => { photo.st.invert = ci.checked; photo.save && photo.save(); };
   document.querySelectorAll('#pp input[type=file][data-k]').forEach(inp => inp.onchange = async () => {
     const f = inp.files && inp.files[0]; if (!f || !photo.ok) return;
-    try{ const im = await blobToImg(f); photo.setImage(inp.dataset.k, im); photo.src[inp.dataset.k] = f; }
+    try{ const im = await blobToImg(f); photo.setImage(inp.dataset.k, im); photo.src[inp.dataset.k] = f; photo.mediaChanged && photo.mediaChanged(); }
     catch(e){ msg('Не вдалося прочитати зображення'); }
   });
   document.getElementById('photoBtn').onclick = () => setPhotoMode(!photo.st.on);
@@ -781,7 +854,7 @@ const KEYS = ['bg','bgd','ch','chd','v1','v2'];
     Object.assign(photo.st, meta.settings || {}); photo.save && photo.save(); syncPanel();
     for (const k of ['bg', 'bgd', 'ch', 'chd']) if (f[k]){ try{ photo.setImage(k, await blobToImg(f[k])); photo.src[k] = f[k]; }catch(_){} }
     for (const k of ['v1', 'v2']) if (f[k]){ try{ await photo.setVideo(f[k], k); photo.src[k] = f[k]; }catch(_){ msg('Не вдалося відкрити відео зі сцени'); } }
-    cur = id; remember(id);
+    cur = id; remember(id); refreshUpd();
     return true;
   }
   const btn = (t, fn) => { const b = document.createElement('button'); b.textContent = t; b.onclick = fn; return b; };
@@ -802,7 +875,7 @@ const KEYS = ['bg','bgd','ch','chd','v1','v2'];
       row.append(
         btn('Відкрити', () => openScene(m.id)),
         btn('✎', async () => { const n = prompt('Нова назва', m.name); if (n && n.trim()){ await store.rename(m.id, n.trim().slice(0, 60)); render(); } }),
-        btn('🗑', async () => { if (confirm('Видалити «' + m.name + '»?')){ await store.remove(m.id); if (cur === m.id){ cur = null; remember(null); } render(); } })
+        btn('🗑', async () => { if (confirm('Видалити «' + m.name + '»?')){ await store.remove(m.id); if (cur === m.id){ cur = null; remember(null); } render(); refreshUpd(); } })
       );
       card.append(img, nm, mt, row); grid.appendChild(card);
     }
@@ -811,12 +884,27 @@ const KEYS = ['bg','bgd','ch','chd','v1','v2'];
   document.getElementById('galBtn').onclick = () => { gal.style.display = 'block'; render(); };
   document.getElementById('gal_close').onclick = () => { gal.style.display = 'none'; };
   document.getElementById('gal_new').onclick = () => { gal.style.display = 'none'; document.getElementById('pp').style.display = 'block'; };
+  const updBtn = document.getElementById('sc_upd'), cntEl = document.getElementById('sc_cnt');
+  async function refreshUpd(){
+    const items = await store.list();
+    cntEl.textContent = 'У галереї збережено сцен: ' + items.length;
+    const m = cur && items.find(x => x.id === cur);
+    if (!m){ cur = null; updBtn.style.display = 'none'; return; }
+    updBtn.style.display = ''; updBtn.textContent = 'Оновити «' + m.name.slice(0, 22) + '»';
+  }
+  photo.mediaChanged = () => { cur = null; refreshUpd(); };     // інші файли = вже інша сцена
+  document.getElementById('photoCfg').addEventListener('click', refreshUpd);
   document.getElementById('sc_save').onclick = async () => {
-    const nameEl = document.getElementById('sc_name'); let over = null;
-    if (cur){ const m = (await store.list()).find(x => x.id === cur);
-      if (m && confirm('Оновити збережену сцену «' + m.name + '»?\nОК — перезаписати, Скасувати — зберегти як нову.')) over = cur; }
-    const m = await save(nameEl.value.trim().slice(0, 60), over);
+    const nameEl = document.getElementById('sc_name');
+    const m = await save(nameEl.value.trim().slice(0, 60), null);        // завжди НОВА сцена
     if (m){ msg('Збережено в галереї: ' + m.name); setTimeout(() => msg(''), 3000); nameEl.value = ''; }
+    refreshUpd();
+  };
+  updBtn.onclick = async () => {
+    if (!cur) return;
+    const m = await save('', cur);                                         // перезапис поточної сцени
+    if (m){ msg('Оновлено: ' + m.name); setTimeout(() => msg(''), 3000); }
+    refreshUpd();
   };
   // міграція зі старого збереження + відкриття останньої сцени
   (async () => {
@@ -870,7 +958,7 @@ function makeDemo(){
   body(cx, () => '#f2c14e'); cx.fillStyle = '#222'; cx.beginPath(); cx.arc(420, 550, 9, 0, 7); cx.arc(480, 550, 9, 0, 7); cx.fill();
   const rg = dx.createRadialGradient(450, 700, 20, 450, 700, 380); rg.addColorStop(0, 'rgb(250,250,250)'); rg.addColorStop(1, 'rgb(190,190,190)');
   body(dx, () => rg);
-  photo.setImage('bg', bg); photo.setImage('bgd', bd); photo.setImage('ch', ch); photo.setImage('chd', cd);
+  photo.setImage('bg', bg); photo.setImage('bgd', bd); photo.setImage('ch', ch); photo.setImage('chd', cd); photo.mediaChanged && photo.mediaChanged();
   [['bg', bg], ['bgd', bd], ['ch', ch], ['chd', cd]].forEach(([k, c]) => c.toBlob(b => { photo.src[k] = b; }, 'image/png'));
 }
 
@@ -880,10 +968,19 @@ function frame(ms){
   const time = ms / 1000;
   HW = W / 2 / U; HH = H / 2 / U;
   const sx = S.invx ? -1 : 1, sy = S.invy ? -1 : 1;
-  const k = .22;
-  S.ex += (S.tx*sx - S.ex) * k;
-  S.ey += (S.ty*sy - S.ey) * k;
-  S.ez += (S.tz - S.ez) * .12;
+  let k = .22, kz = .12, tgx = S.tx, tgy = S.ty;
+  if (S.mode === 'cam'){                        // камера: згладжування за часом + передбачення руху між кадрами камери
+    const dt = Math.min(.1, Math.max(.004, (ms - (frame.pm || ms)) / 1000));
+    k = 1 - Math.exp(-dt / .03); kz = 1 - Math.exp(-dt / .14);
+    if (camRun && camRef){
+      const ah = clamp((performance.now() - camT) / 1000, 0, .05);
+      tgx = clamp(tgx + camVx * ah * PRED, -3.2, 3.2); tgy = clamp(tgy + camVy * ah * PRED, -3.2, 3.2);
+    }
+  }
+  frame.pm = ms;
+  S.ex += (tgx*sx - S.ex) * k;
+  S.ey += (tgy*sy - S.ey) * k;
+  S.ez += (S.tz - S.ez) * kz;
   S.ez = clamp(S.ez, 2.8, 10);
 
   if (photo.st.on && photo.ok){ photo.draw(); requestAnimationFrame(frame); return; }
