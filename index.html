@@ -70,6 +70,7 @@ button.on{background:rgba(0,140,220,.85)}
   <div class="row" id="rowV2"><label>Відео глибини (окремим файлом) <span class="ok" id="ok_v2"></span> <button class="clr" data-v="v2">✕</button></label><input type="file" accept="video/*" data-v="v2"><small>Має бути такої ж довжини й частоти кадрів, що й відео.</small></div>
   <div class="row">
     <label>Сила ефекту: <b id="v_str">100</b>%</label><input type="range" id="r_str" min="0" max="200" step="5" value="100">
+    <label style="margin-top:10px">Чутливість до відстані (камера): <b id="v_dist">100</b>%</label><input type="range" id="r_dist" min="0" max="150" step="5" value="100"><small>Ближче до екрана ефект сильніший, далі слабший. 0 = відстань не впливає.</small>
     <label style="margin-top:10px">Персонаж ближче/далі: <b id="v_bias">0</b></label><input type="range" id="r_bias" min="-30" max="30" step="1" value="0">
     <label style="margin-top:10px">Якість / швидкість</label>
     <select id="qsel" style="width:100%;padding:8px;background:#0b1730;color:#fff;border:1px solid rgba(120,200,255,.55);border-radius:8px">
@@ -396,7 +397,7 @@ function camSchedule(){
 
 /* ---------- КЕРУВАННЯ ---------- */
 function setMode(m){
-  if (S.mode === 'cam' && m !== 'cam') stopCam();
+  if (S.mode === 'cam' && m !== 'cam'){ stopCam(); S.tz = BASE_Z; }
   S.mode = m; if (nCur) w0 = nCur.slice(); camRef = null;
   document.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === m));
   if (m === 'cam') startCam();
@@ -544,12 +545,13 @@ const photo = (() => {
   const glc = document.getElementById('gl');
   let gl = null;
   try{ gl = glc.getContext('webgl', { alpha:false, antialias:false, premultipliedAlpha:false }); }catch(_){ gl = null; }
-  const st = { on:false, strength:1, bias:0, invert:false, fill:false, bgc:'#000000', mask:false, vmode:'two' };
+  const st = { on:false, strength:1, dist:1, bias:0, invert:false, fill:false, bgc:'#000000', mask:false, vmode:'two' };
   try{ const o = JSON.parse(localStorage.getItem('pv_photo') || '{}');
        if (typeof o.strength === 'number') st.strength = o.strength;
+       if (typeof o.dist === 'number') st.dist = o.dist;
        if (typeof o.bias === 'number') st.bias = o.bias;
        st.invert = !!o.invert; st.fill = !!o.fill; st.mask = !!o.mask; if (typeof o.bgc === 'string') st.bgc = o.bgc; if (['two','sbs','tb'].includes(o.vmode)) st.vmode = o.vmode; }catch(_){}
-  const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, bias:st.bias, invert:st.invert, fill:st.fill, bgc:st.bgc, mask:st.mask, vmode:st.vmode })); }catch(_){} };
+  const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, dist:st.dist, bias:st.bias, invert:st.invert, fill:st.fill, bgc:st.bgc, mask:st.mask, vmode:st.vmode })); }catch(_){} };
   const api = { st, ok: !!gl, have:{ bg:false, bgd:false, ch:false, chd:false }, meta:{ A:1, Ac:1, hasAlpha:false }, src:{ bg:null, bgd:null, ch:null, chd:null, v1:null, v2:null }, mediaChanged:null };
   if (!gl) return api;
 
@@ -747,7 +749,9 @@ void main(){
     if (!haveBg && !have.ch) return;
     if (V.on) uploadVid();
     const Af = V.on ? V.A : (have.bg ? api.meta.A : api.meta.Ac);   // «кадр» = відео/фон, а якщо їх нема — персонаж
-    const mag = 0.10 * st.strength;                                   // різниця зсувів near/far при повному нахилі
+    // Відстань до екрана (з камери): ближче → кут огляду і зсув більші, далі → менші. Фізично ∝ 1/Z (чутливість 100%).
+    const dk = clamp(Math.pow(BASE_Z / S.ez, st.dist), .5, 2);
+    const mag = 0.10 * st.strength * dk;                              // різниця зсувів near/far при повному нахилі
     const sq = Math.sqrt(Af);                                         // однаковий зсув в пікселях по обох осях
     const P = neutral ? [0, 0] : [ -(S.ex / RANGE) * mag / sq, -(S.ey / RANGE) * mag * sq ];
     const zoom = st.fill ? 1 / (1 - clamp(Math.max(Math.abs(P[0]), Math.abs(P[1])) * 2, 0, 0.6)) : 1;
@@ -800,6 +804,7 @@ let syncPanel = () => {};
   const pp = document.getElementById('pp');
   const rs = document.getElementById('r_str'), rb = document.getElementById('r_bias'), ci = document.getElementById('c_inv');
   rs.value = Math.round(photo.st.strength * 100); document.getElementById('v_str').textContent = rs.value;
+  const rd = document.getElementById('r_dist'); rd.value = Math.round(photo.st.dist * 100); document.getElementById('v_dist').textContent = rd.value;
   rb.value = Math.round(photo.st.bias * 100);     document.getElementById('v_bias').textContent = rb.value;
   ci.checked = photo.st.invert;
   const cf = document.getElementById('c_fill'), cb = document.getElementById('c_bgc');
@@ -820,6 +825,7 @@ let syncPanel = () => {};
   };
   syncPanel = () => {
     rs.value = Math.round(photo.st.strength * 100); document.getElementById('v_str').textContent = rs.value;
+    rd.value = Math.round(photo.st.dist * 100); document.getElementById('v_dist').textContent = rd.value;
     rb.value = Math.round(photo.st.bias * 100);     document.getElementById('v_bias').textContent = rb.value;
     ci.checked = photo.st.invert; cf.checked = photo.st.fill; cb.value = photo.st.bgc; cm.checked = photo.st.mask;
     vm.value = photo.st.vmode; rowV2.style.display = vm.value === 'two' ? 'block' : 'none';
@@ -837,6 +843,7 @@ let syncPanel = () => {};
     const k = b.dataset.k; if (!photo.ok) return; photo.clear(k); photo.src[k] = null; photo.mediaChanged && photo.mediaChanged();
     const inp = document.querySelector('#pp input[type=file][data-k="' + k + '"]'); if (inp) inp.value = '';
   });
+  rd.oninput = () => { photo.st.dist = rd.value / 100; document.getElementById('v_dist').textContent = rd.value; photo.save && photo.save(); };
   rs.oninput = () => { photo.st.strength = rs.value / 100; document.getElementById('v_str').textContent = rs.value; photo.save && photo.save(); };
   rb.oninput = () => { photo.st.bias = rb.value / 100;     document.getElementById('v_bias').textContent = rb.value; photo.save && photo.save(); };
   ci.onchange = () => { photo.st.invert = ci.checked; photo.save && photo.save(); };
@@ -902,7 +909,7 @@ const KEYS = ['bg','bgd','ch','chd','v1','v2'];
       name: name || (old ? old.name : 'Сцена ' + new Date().toLocaleDateString('uk-UA')),
       created: old ? old.created : Date.now(), updated: Date.now(), thumb: thumb(), size,
       kinds: { vid: !!files.v1, ch: !!files.ch },
-      settings: { strength:photo.st.strength, bias:photo.st.bias, invert:photo.st.invert, fill:photo.st.fill, bgc:photo.st.bgc, mask:photo.st.mask, vmode:photo.st.vmode }
+      settings: { strength:photo.st.strength, dist:photo.st.dist, bias:photo.st.bias, invert:photo.st.invert, fill:photo.st.fill, bgc:photo.st.bgc, mask:photo.st.mask, vmode:photo.st.vmode }
     };
     try{ await store.put(meta, files); }catch(e){ msg('Не вдалося зберегти (мало місця?) ' + ((e && e.name) || '')); return null; }
     try{ if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(_){}
