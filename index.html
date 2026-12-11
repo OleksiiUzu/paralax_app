@@ -70,7 +70,7 @@ button.on{background:rgba(0,140,220,.85)}
   <div class="row" id="rowV2"><label>Відео глибини (окремим файлом) <span class="ok" id="ok_v2"></span> <button class="clr" data-v="v2">✕</button></label><input type="file" accept="video/*" data-v="v2"><small>Має бути такої ж довжини й частоти кадрів, що й відео.</small></div>
   <div class="row">
     <label>Сила ефекту: <b id="v_str">100</b>%</label><input type="range" id="r_str" min="0" max="200" step="5" value="100">
-    <label style="margin-top:10px">Чутливість до відстані (камера): <b id="v_dist">100</b>%</label><input type="range" id="r_dist" min="0" max="150" step="5" value="100"><small>Ближче до екрана ефект сильніший, далі слабший. 0 = відстань не впливає.</small>
+    <label style="margin-top:10px">Чутливість до відстані (камера): <b id="v_dist">100</b>%</label><input type="range" id="r_dist" min="0" max="150" step="5" value="100"><small>Ближче до екрана: зсув сильніший, а дальні шари зменшуються (як справжнє вікно). 0 = відстань не впливає.</small>
     <label style="margin-top:10px">Персонаж ближче/далі: <b id="v_bias">0</b></label><input type="range" id="r_bias" min="-30" max="30" step="1" value="0">
     <label style="margin-top:10px">Якість / швидкість</label>
     <select id="qsel" style="width:100%;padding:8px;background:#0b1730;color:#fff;border:1px solid rgba(120,200,255,.55);border-radius:8px">
@@ -563,6 +563,10 @@ uniform sampler2D uImg; uniform sampler2D uDep;
 uniform float uScreenA, uFrameA, uFill, uZoom, uInvert, uBias, uChar, uHasAlpha, uMask, uSteps;
 uniform vec2 uP; uniform vec2 uSize;
 uniform vec4 uImgRect; uniform vec4 uDepRect;
+uniform float uU; uniform float uDz;
+// Ефект «вікна»: ближче до екрана — дальні шари зменшуються, ближчі збільшуються (проекція з відстані Z: s = u(1+d)/(u+d))
+float zs(float h){ float dn = (0.5 - h) * uDz; return clamp(uU * (1.0 + dn) / (uU + dn), 0.5, 2.0); }
+vec2 warp(vec2 p, float h){ return (p - 0.5) / zs(h) + 0.5; }
 vec2 mapI(vec2 tc){ return clamp(tc, 0.002, 0.998) * uImgRect.zw + uImgRect.xy; }
 vec2 mapD(vec2 tc){ return clamp(tc, 0.002, 0.998) * uDepRect.zw + uDepRect.xy; }
 bool maskOn(){ return uChar > 0.5 && (uHasAlpha > 0.5 || uMask > 0.5); }
@@ -601,15 +605,15 @@ void main(){
   for (int i = 0; i <= N; i++){
     if (float(i) > uSteps) break;
     float hy = max(1.0 - float(i) * stp, 0.0);
-    vec2 tc = base - P * (hy - 0.5);
+    vec2 tc = warp(base - P * (hy - 0.5), hy);
     if (hAt(tc) >= hy){ lo = hy; hi = min(hy + stp, 1.0); break; }
   }
   for (int j = 0; j < 5; j++){
     float mid = 0.5 * (lo + hi);
-    vec2 tc = base - P * (mid - 0.5);
+    vec2 tc = warp(base - P * (mid - 0.5), mid);
     if (hAt(tc) >= mid) lo = mid; else hi = mid;
   }
-  vec2 tcH = base - P * (lo - 0.5);
+  vec2 tcH = warp(base - P * (lo - 0.5), lo);
   vec4 c = texture2D(uImg, mapI(tcH));
   if (maskOn()){
     bool oob = tcH.x < 0.0 || tcH.x > 1.0 || tcH.y < 0.0 || tcH.y > 1.0;
@@ -629,7 +633,7 @@ void main(){
     gl.linkProgram(prog); if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
   }catch(err){ api.ok = false; api.err = String(err.message || err); return api; }
   gl.useProgram(prog);
-  ['uImg','uDep','uScreenA','uFrameA','uFill','uZoom','uInvert','uBias','uChar','uHasAlpha','uMask','uSteps','uP','uSize','uImgRect','uDepRect'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  ['uImg','uDep','uScreenA','uFrameA','uFill','uZoom','uInvert','uBias','uChar','uHasAlpha','uMask','uSteps','uU','uDz','uP','uSize','uImgRect','uDepRect'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
@@ -664,13 +668,13 @@ void main(){
     const ok = document.getElementById('ok_' + key); if (ok) ok.textContent = '✓ ' + c.width + '×' + c.height;
   };
 
-  let curSteps = 36;
+  let curSteps = 36, curU = 1;
   function layer(img, dep, isChar, A, Af, P, zoom, size, ir, dr){
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img); gl.uniform1i(U.uImg, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, dep); gl.uniform1i(U.uDep, 1);
     gl.uniform1f(U.uScreenA, A); gl.uniform1f(U.uFrameA, Af); gl.uniform1f(U.uFill, st.fill ? 1 : 0); gl.uniform1f(U.uZoom, zoom);
     gl.uniform1f(U.uInvert, st.invert ? 1 : 0); gl.uniform1f(U.uBias, st.bias); gl.uniform1f(U.uChar, isChar ? 1 : 0);
-    gl.uniform1f(U.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform1f(U.uMask, st.mask ? 1 : 0); gl.uniform1f(U.uSteps, curSteps);
+    gl.uniform1f(U.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform1f(U.uMask, st.mask ? 1 : 0); gl.uniform1f(U.uSteps, curSteps); gl.uniform1f(U.uU, curU); gl.uniform1f(U.uDz, st.dist > 0 ? .6 : 0);
     gl.uniform2f(U.uP, P[0], P[1]); gl.uniform2f(U.uSize, size[0], size[1]);
     gl.uniform4f(U.uImgRect, ir[0], ir[1], ir[2], ir[3]); gl.uniform4f(U.uDepRect, dr[0], dr[1], dr[2], dr[3]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -751,6 +755,7 @@ void main(){
     const Af = V.on ? V.A : (have.bg ? api.meta.A : api.meta.Ac);   // «кадр» = відео/фон, а якщо їх нема — персонаж
     // Відстань до екрана (з камери): ближче → кут огляду і зсув більші, далі → менші. Фізично ∝ 1/Z (чутливість 100%).
     const dk = clamp(Math.pow(BASE_Z / S.ez, st.dist), .5, 2);
+    curU = clamp(1 + (S.ez / BASE_Z - 1) * st.dist, .4, 2.5);          // «вікно»: масштаб шарів залежно від відстані
     const mag = 0.10 * st.strength * dk;                              // різниця зсувів near/far при повному нахилі
     const sq = Math.sqrt(Af);                                         // однаковий зсув в пікселях по обох осях
     const P = neutral ? [0, 0] : [ -(S.ex / RANGE) * mag / sq, -(S.ey / RANGE) * mag * sq ];
