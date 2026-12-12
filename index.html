@@ -357,13 +357,13 @@ function onSample(r, t){
     return;
   }
   const fx = FX.f(r.nx, t), fy = FY.f(r.ny, t), fs = FS.f(r.s, t);
-  const tx = clamp((fx - camRef.nx) * K * 1.3, -3, 3);
-  const ty = clamp(-(fy - camRef.ny) * K * 1.3, -3, 3);
+  const tx = (fx - camRef.nx) * K * 1.3;              // без обмеження: межа лише поле зору камери
+  const ty = -(fy - camRef.ny) * K * 1.3;
   const dt = Math.max(.005, Math.min(.2, (t - camT) / 1000)), a = OneEuro.a(6, dt);
   camVx += ((tx - camPx) / dt - camVx) * a; camVy += ((ty - camPy) / dt - camVy) * a;
   camPx = tx; camPy = ty; camT = t;
   S.tx = tx; S.ty = ty;
-  S.tz = clamp(BASE_Z * camRef.s / fs, 3, 9);
+  S.tz = clamp(BASE_Z * camRef.s / fs, .8, 40);       // лише захист від нульового/нескінченного розміру
 }
 async function trackStep(){
   if (!camRun || S.mode !== 'cam' || camBusy) return;
@@ -456,7 +456,7 @@ const objs = [
 ];
 
 function P(x, y, z){
-  const t = S.ez / (S.ez - z);
+  const ez = Math.max(S.ez, 1.3), t = ez / (ez - z);
   return [W/2 + (S.ex + (x - S.ex)*t) * U, H/2 - (S.ey + (y - S.ey)*t) * U, t];
 }
 function line(a, b, col, w){
@@ -537,7 +537,7 @@ function drawStick(cx, cy, z, col){
   line([cx, cy, z], [cx, -HH, z], col, 1);
   const [x, y] = P(cx, -HH, z);
   g.strokeStyle = col; g.lineWidth = 1.5;
-  g.beginPath(); g.ellipse(x, y, 10 * (S.ez/(S.ez - z)), 4 * (S.ez/(S.ez - z)), 0, 0, 7); g.stroke();
+  g.beginPath(); g.ellipse(x, y, 10 * (Math.max(S.ez,1.3)/(Math.max(S.ez,1.3) - z)), 4 * (Math.max(S.ez,1.3)/(Math.max(S.ez,1.3) - z)), 0, 0, 7); g.stroke();
 }
 
 /* ---------- ФОТО З КАРТОЮ ГЛИБИНИ (WebGL, relief parallax) ---------- */
@@ -565,7 +565,7 @@ uniform vec2 uP; uniform vec2 uSize;
 uniform vec4 uImgRect; uniform vec4 uDepRect;
 uniform float uU; uniform float uDz;
 // Ефект «вікна»: ближче до екрана — дальні шари зменшуються, ближчі збільшуються (проекція з відстані Z: s = u(1+d)/(u+d))
-float zs(float h){ float dn = (0.5 - h) * uDz; return clamp(uU * (1.0 + dn) / (uU + dn), 0.5, 2.0); }
+float zs(float h){ float dn = (0.5 - h) * uDz; return clamp(exp(dn * (1.0 - 1.0 / uU)), 0.1, 10.0); }
 vec2 warp(vec2 p, float h){ return (p - 0.5) / zs(h) + 0.5; }
 vec2 mapI(vec2 tc){ return clamp(tc, 0.002, 0.998) * uImgRect.zw + uImgRect.xy; }
 vec2 mapD(vec2 tc){ return clamp(tc, 0.002, 0.998) * uDepRect.zw + uDepRect.xy; }
@@ -754,12 +754,12 @@ void main(){
     if (V.on) uploadVid();
     const Af = V.on ? V.A : (have.bg ? api.meta.A : api.meta.Ac);   // «кадр» = відео/фон, а якщо їх нема — персонаж
     // Відстань до екрана (з камери): ближче → кут огляду і зсув більші, далі → менші. Фізично ∝ 1/Z (чутливість 100%).
-    const dk = clamp(Math.pow(BASE_Z / S.ez, st.dist), .5, 2);
-    curU = clamp(1 + (S.ez / BASE_Z - 1) * st.dist, .4, 2.5);          // «вікно»: масштаб шарів залежно від відстані
+    const dk = clamp(Math.pow(BASE_Z / S.ez, st.dist), .1, 10);
+    curU = clamp(Math.pow(S.ez / BASE_Z, st.dist), .1, 20);          // «вікно»: масштаб шарів залежно від відстані
     const mag = 0.10 * st.strength * dk;                              // різниця зсувів near/far при повному нахилі
     const sq = Math.sqrt(Af);                                         // однаковий зсув в пікселях по обох осях
     const P = neutral ? [0, 0] : [ -(S.ex / RANGE) * mag / sq, -(S.ey / RANGE) * mag * sq ];
-    const zoom = st.fill ? 1 / (1 - clamp(Math.max(Math.abs(P[0]), Math.abs(P[1])) * 2, 0, 0.6)) : 1;
+    const zoom = st.fill ? 1 / (1 - clamp(Math.max(Math.abs(P[0]), Math.abs(P[1])) * 2, 0, 0.8)) : 1;
     let size = [1, 1];                                                // прямокутник персонажа в межах кадру (без розтягування)
     if (haveBg && have.ch){ const Ac = api.meta.Ac; size = Ac >= Af ? [1, Af / Ac] : [Ac / Af, 1]; }
     const FULL = [0, 0, 1, 1];
@@ -1048,14 +1048,14 @@ function frame(ms){
     k = 1 - Math.exp(-dt / .03); kz = 1 - Math.exp(-dt / .14);
     if (camRun && camRef){
       const ah = clamp((performance.now() - camT) / 1000, 0, .05);
-      tgx = clamp(tgx + camVx * ah * PRED, -3.2, 3.2); tgy = clamp(tgy + camVy * ah * PRED, -3.2, 3.2);
+      tgx += camVx * ah * PRED; tgy += camVy * ah * PRED;
     }
   }
   frame.pm = ms;
   S.ex += (tgx*sx - S.ex) * k;
   S.ey += (tgy*sy - S.ey) * k;
   S.ez += (S.tz - S.ez) * kz;
-  S.ez = clamp(S.ez, 2.8, 10);
+  S.ez = clamp(S.ez, .8, 40);
 
   if (photo.st.on && photo.ok){ photo.draw(); requestAnimationFrame(frame); return; }
 
