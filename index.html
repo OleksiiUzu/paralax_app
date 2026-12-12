@@ -71,6 +71,7 @@ button.on{background:rgba(0,140,220,.85)}
   <div class="row">
     <label>Сила ефекту: <b id="v_str">100</b>%</label><input type="range" id="r_str" min="0" max="200" step="5" value="100">
     <label style="margin-top:10px">Ефект наближення (камера): <b id="v_dist">1300</b>%</label><input type="range" id="r_dist" min="0" max="2500" step="50" value="1300"><small>Підійшов ближче: дальні шари зменшуються, ближчі збільшуються. 100% = геометрично узгоджено з силою паралакса (для телефона на ~35 см, ефект тонкий), більше = перебільшено. 0 = вимкнено.</small>
+    <label style="margin-top:10px">Масштаб сцени: <b id="v_scale">0</b>% <span style="opacity:.7">(макет → життєвий розмір)</span></label><input type="range" id="r_scale" min="0" max="100" step="1" value="0"><small>0 = як зараз: картинка цілком, малий «об'єм». 100 = життєвий розмір: видно менший шматок сцени (≈2.6×), паралакс і наближення сильніші, решту оглядаєш рухом голови. При дуже великому русі голови зсув м'яко стишується, щоб шари не рвались.</small>
     <label style="margin-top:10px">Персонаж ближче/далі: <b id="v_bias">0</b></label><input type="range" id="r_bias" min="-30" max="30" step="1" value="0">
     <label style="margin-top:10px">Якість / швидкість</label>
     <select id="qsel" style="width:100%;padding:8px;background:#0b1730;color:#fff;border:1px solid rgba(120,200,255,.55);border-radius:8px">
@@ -545,13 +546,14 @@ const photo = (() => {
   const glc = document.getElementById('gl');
   let gl = null;
   try{ gl = glc.getContext('webgl', { alpha:false, antialias:false, premultipliedAlpha:false }); }catch(_){ gl = null; }
-  const st = { on:false, strength:1, appr:13, bias:0, invert:false, fill:false, bgc:'#000000', mask:false, vmode:'two' };
+  const st = { on:false, strength:1, appr:13, scale:0, bias:0, invert:false, fill:false, bgc:'#000000', mask:false, vmode:'two' };
   try{ const o = JSON.parse(localStorage.getItem('pv_photo') || '{}');
        if (typeof o.strength === 'number') st.strength = o.strength;
        if (typeof o.appr === 'number') st.appr = o.appr;
+       if (typeof o.scale === 'number') st.scale = o.scale;
        if (typeof o.bias === 'number') st.bias = o.bias;
        st.invert = !!o.invert; st.fill = !!o.fill; st.mask = !!o.mask; if (typeof o.bgc === 'string') st.bgc = o.bgc; if (['two','sbs','tb'].includes(o.vmode)) st.vmode = o.vmode; }catch(_){}
-  const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, appr:st.appr, bias:st.bias, invert:st.invert, fill:st.fill, bgc:st.bgc, mask:st.mask, vmode:st.vmode })); }catch(_){} };
+  const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, appr:st.appr, scale:st.scale, bias:st.bias, invert:st.invert, fill:st.fill, bgc:st.bgc, mask:st.mask, vmode:st.vmode })); }catch(_){} };
   const api = { st, ok: !!gl, have:{ bg:false, bgd:false, ch:false, chd:false }, meta:{ A:1, Ac:1, hasAlpha:false }, src:{ bg:null, bgd:null, ch:null, chd:null, v1:null, v2:null }, mediaChanged:null };
   if (!gl) return api;
 
@@ -563,10 +565,12 @@ uniform sampler2D uImg; uniform sampler2D uDep;
 uniform float uScreenA, uFrameA, uFill, uZoom, uInvert, uBias, uChar, uHasAlpha, uMask, uSteps;
 uniform vec2 uP; uniform vec2 uSize;
 uniform vec4 uImgRect; uniform vec4 uDepRect;
-uniform float uU; uniform float uDz;
+uniform float uU; uniform float uDz; uniform float uDl;
 // Ефект «вікна»: ближче до екрана — дальні шари зменшуються, ближчі збільшуються (проекція з відстані Z: s = u(1+d)/(u+d))
 float zs(float h){ float dn = (0.5 - h) * uDz; return clamp(uU * (1.0 + dn) / max(uU + dn, 0.03), 0.1, 10.0); }
 vec2 warp(vec2 p, float h){ return (p - 0.5) / zs(h) + 0.5; }   // масштаб шару при зміні відстані (центр = вісь екрана)
+// бічний паралакс шару на глибині D=(0.5-h)*uDl за екраном: зсув у текстурі = Q·D/(1+D); P тут = Q (зсув на одиницю глибини)
+vec2 lat(vec2 Q, float h){ float dn = (0.5 - h) * uDl; return Q * (dn / max(1.0 + dn, 0.1)); }
 vec2 mapI(vec2 tc){ return clamp(tc, 0.002, 0.998) * uImgRect.zw + uImgRect.xy; }
 vec2 mapD(vec2 tc){ return clamp(tc, 0.002, 0.998) * uDepRect.zw + uDepRect.xy; }
 bool maskOn(){ return uChar > 0.5 && (uHasAlpha > 0.5 || uMask > 0.5); }
@@ -605,15 +609,15 @@ void main(){
   for (int i = 0; i <= N; i++){
     if (float(i) > uSteps) break;
     float hy = max(1.0 - float(i) * stp, 0.0);
-    vec2 tc = warp(base, hy) - P * (hy - 0.5);
+    vec2 tc = warp(base, hy) + lat(P, hy);
     if (hAt(tc) >= hy){ lo = hy; hi = min(hy + stp, 1.0); break; }
   }
   for (int j = 0; j < 5; j++){
     float mid = 0.5 * (lo + hi);
-    vec2 tc = warp(base, mid) - P * (mid - 0.5);
+    vec2 tc = warp(base, mid) + lat(P, mid);
     if (hAt(tc) >= mid) lo = mid; else hi = mid;
   }
-  vec2 tcH = warp(base, lo) - P * (lo - 0.5);
+  vec2 tcH = warp(base, lo) + lat(P, lo);
   vec4 c = texture2D(uImg, mapI(tcH));
   if (maskOn()){
     bool oob = tcH.x < 0.0 || tcH.x > 1.0 || tcH.y < 0.0 || tcH.y > 1.0;
@@ -633,7 +637,7 @@ void main(){
     gl.linkProgram(prog); if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
   }catch(err){ api.ok = false; api.err = String(err.message || err); return api; }
   gl.useProgram(prog);
-  ['uImg','uDep','uScreenA','uFrameA','uFill','uZoom','uInvert','uBias','uChar','uHasAlpha','uMask','uSteps','uU','uDz','uP','uSize','uImgRect','uDepRect'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  ['uImg','uDep','uScreenA','uFrameA','uFill','uZoom','uInvert','uBias','uChar','uHasAlpha','uMask','uSteps','uU','uDz','uDl','uP','uSize','uImgRect','uDepRect'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
@@ -668,13 +672,13 @@ void main(){
     const ok = document.getElementById('ok_' + key); if (ok) ok.textContent = '✓ ' + c.width + '×' + c.height;
   };
 
-  let curSteps = 36, curU = 1, curDz = 0;
+  let curSteps = 36, curU = 1, curDz = 0, curDl = 0;
   function layer(img, dep, isChar, A, Af, P, zoom, size, ir, dr){
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img); gl.uniform1i(U.uImg, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, dep); gl.uniform1i(U.uDep, 1);
     gl.uniform1f(U.uScreenA, A); gl.uniform1f(U.uFrameA, Af); gl.uniform1f(U.uFill, st.fill ? 1 : 0); gl.uniform1f(U.uZoom, zoom);
     gl.uniform1f(U.uInvert, st.invert ? 1 : 0); gl.uniform1f(U.uBias, st.bias); gl.uniform1f(U.uChar, isChar ? 1 : 0);
-    gl.uniform1f(U.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform1f(U.uMask, st.mask ? 1 : 0); gl.uniform1f(U.uSteps, curSteps); gl.uniform1f(U.uU, curU); gl.uniform1f(U.uDz, curDz);
+    gl.uniform1f(U.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform1f(U.uMask, st.mask ? 1 : 0); gl.uniform1f(U.uSteps, curSteps); gl.uniform1f(U.uU, curU); gl.uniform1f(U.uDz, curDz); gl.uniform1f(U.uDl, curDl);
     gl.uniform2f(U.uP, P[0], P[1]); gl.uniform2f(U.uSize, size[0], size[1]);
     gl.uniform4f(U.uImgRect, ir[0], ir[1], ir[2], ir[3]); gl.uniform4f(U.uDepRect, dr[0], dr[1], dr[2], dr[3]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -756,11 +760,20 @@ void main(){
     // Точна проєкція: x_екран = ex·D/(Z+D) + X·Z/(Z+D). Зсув голови (в координатах камери) вже містить 1/Z, тож паралакс від відстані не множимо;
     // від відстані змінюється лише масштаб шарів. Глибина сцени D прив'язана до «Сили ефекту» (≈4.5% відстані при 100%) і множиться на «Ефект наближення».
     curU = clamp(S.ez / BASE_Z, .1, 20);
-    curDz = clamp(0.045 * st.strength * st.appr, 0, 1.2);
+    // Масштаб сцени: 0 = «макет» (як було); 1 = «життєвий розмір»: глибина сцени ×5, видно менший шматок (збільшення ≈2.6×), паралакс і наближення сильніші
+    const gS = Math.pow(5, clamp(st.scale, 0, 1)), fzS = Math.pow(gS, 0.6);
+    const DB = 0.045 * st.strength;                                    // глибина сцени, узгоджена з силою паралакса
+    curDz = clamp(DB * st.appr * gS, 0, 2);                            // глибина для ефекту наближення (з перебільшенням «appr»)
+    curDl = clamp(DB * gS, 0, 1.2);                                    // глибина для бічного паралакса (фізично узгоджена)
     const mag = 0.10 * st.strength;                              // різниця зсувів near/far при повному нахилі
     const sq = Math.sqrt(Af);                                         // однаковий зсув в пікселях по обох осях
-    const P = neutral ? [0, 0] : [ -(S.ex / RANGE) * mag / sq, -(S.ey / RANGE) * mag * sq ];
-    const zoom = st.fill ? 1 / (1 - clamp(Math.max(Math.abs(P[0]), Math.abs(P[1])) * 2, 0, 0.8)) : 1;
+    const Pl = neutral ? [0, 0] : [ -(S.ex / RANGE) * mag / sq, -(S.ey / RANGE) * mag * sq ];   // повний зсув near/far при DB
+    const P = DB > 0 ? [Pl[0] / DB, Pl[1] / DB] : [0, 0];                                      // зсув на одиницю глибини (Q)
+    const shMax = Math.max(Math.abs(P[0]), Math.abs(P[1])) * (curDl / 2) / Math.max(1 - curDl / 2, .2);
+    // м'яке обмеження (tanh): у режимі «життєвий розмір» зсув не виходить за межі кадру й не рве шари; у «макеті» не діє
+    const SAFE = .24 / fzS, kn = shMax > 1e-6 ? Math.tanh(shMax / SAFE) * SAFE / shMax : 1;
+    if (kn < 1){ P[0] *= kn; P[1] *= kn; }
+    const zoom = (st.fill ? 1 / (1 - clamp(shMax * kn * 2, 0, 0.8)) : 1) * fzS;
     let size = [1, 1];                                                // прямокутник персонажа в межах кадру (без розтягування)
     if (haveBg && have.ch){ const Ac = api.meta.Ac; size = Ac >= Af ? [1, Af / Ac] : [Ac / Af, 1]; }
     const FULL = [0, 0, 1, 1];
@@ -810,6 +823,7 @@ let syncPanel = () => {};
   const pp = document.getElementById('pp');
   const rs = document.getElementById('r_str'), rb = document.getElementById('r_bias'), ci = document.getElementById('c_inv');
   rs.value = Math.round(photo.st.strength * 100); document.getElementById('v_str').textContent = rs.value;
+  const rsc = document.getElementById('r_scale'); rsc.value = Math.round(photo.st.scale * 100); document.getElementById('v_scale').textContent = rsc.value;
   const rd = document.getElementById('r_dist'); rd.value = Math.round(photo.st.appr * 100); document.getElementById('v_dist').textContent = rd.value;
   rb.value = Math.round(photo.st.bias * 100);     document.getElementById('v_bias').textContent = rb.value;
   ci.checked = photo.st.invert;
@@ -832,6 +846,7 @@ let syncPanel = () => {};
   syncPanel = () => {
     rs.value = Math.round(photo.st.strength * 100); document.getElementById('v_str').textContent = rs.value;
     rd.value = Math.round(photo.st.appr * 100); document.getElementById('v_dist').textContent = rd.value;
+    rsc.value = Math.round(photo.st.scale * 100); document.getElementById('v_scale').textContent = rsc.value;
     rb.value = Math.round(photo.st.bias * 100);     document.getElementById('v_bias').textContent = rb.value;
     ci.checked = photo.st.invert; cf.checked = photo.st.fill; cb.value = photo.st.bgc; cm.checked = photo.st.mask;
     vm.value = photo.st.vmode; rowV2.style.display = vm.value === 'two' ? 'block' : 'none';
@@ -849,6 +864,7 @@ let syncPanel = () => {};
     const k = b.dataset.k; if (!photo.ok) return; photo.clear(k); photo.src[k] = null; photo.mediaChanged && photo.mediaChanged();
     const inp = document.querySelector('#pp input[type=file][data-k="' + k + '"]'); if (inp) inp.value = '';
   });
+  rsc.oninput = () => { photo.st.scale = rsc.value / 100; document.getElementById('v_scale').textContent = rsc.value; photo.save && photo.save(); };
   rd.oninput = () => { photo.st.appr = rd.value / 100; document.getElementById('v_dist').textContent = rd.value; photo.save && photo.save(); };
   rs.oninput = () => { photo.st.strength = rs.value / 100; document.getElementById('v_str').textContent = rs.value; photo.save && photo.save(); };
   rb.oninput = () => { photo.st.bias = rb.value / 100;     document.getElementById('v_bias').textContent = rb.value; photo.save && photo.save(); };
@@ -915,7 +931,7 @@ const KEYS = ['bg','bgd','ch','chd','v1','v2'];
       name: name || (old ? old.name : 'Сцена ' + new Date().toLocaleDateString('uk-UA')),
       created: old ? old.created : Date.now(), updated: Date.now(), thumb: thumb(), size,
       kinds: { vid: !!files.v1, ch: !!files.ch },
-      settings: { strength:photo.st.strength, appr:photo.st.appr, bias:photo.st.bias, invert:photo.st.invert, fill:photo.st.fill, bgc:photo.st.bgc, mask:photo.st.mask, vmode:photo.st.vmode }
+      settings: { strength:photo.st.strength, appr:photo.st.appr, scale:photo.st.scale, bias:photo.st.bias, invert:photo.st.invert, fill:photo.st.fill, bgc:photo.st.bgc, mask:photo.st.mask, vmode:photo.st.vmode }
     };
     try{ await store.put(meta, files); }catch(e){ msg('Не вдалося зберегти (мало місця?) ' + ((e && e.name) || '')); return null; }
     try{ if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(_){}
