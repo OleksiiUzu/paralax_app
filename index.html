@@ -142,7 +142,7 @@ setInterval(() => {
     (isSecureContext ? '' : ' → ПОТРІБЕН https або localhost, див. інструкцію');
 }, 500);
 const BASE_Z = 5, DEPTH = 7, K = 7;
-const LABD = { on:false, d0:0, dl:.045, pv:.5, gain:1, dz:.585, zoom:1, safe:.1, edge:0 };   // ручні значення «Лабораторії»
+const LABD = { on:false, d0:0, dl:.045, pv:.5, gain:1, dz:.585, zoom:1, safe:.1, edge:0, mn:2.5, mf:10, md:35 };   // ручні значення «Лабораторії»
 const S = { mode:'gyro', ex:0, ey:0, ez:BASE_Z, tx:0, ty:0, tz:BASE_Z, invx:false, invy:false };
 function msg(t){ msgEl.textContent = t || ''; }
 const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
@@ -849,11 +849,11 @@ let syncPanel = () => {};
   const rsc = document.getElementById('r_scale'); rsc.value = Math.round(photo.st.scale * 100); document.getElementById('v_scale').textContent = rsc.value;
   /* ---- Лабораторія: усі фізичні параметри вручну ---- */
   const LABS = [
-    ['d0',  'Відстань до зображення за склом', 0, 20, .05, 'У відстанях від очей до екрана. 0 = зображення на склі (макет), 3 = у 3 рази далі за екран, 10 = дуже далеко. Більше = картинка їде за головою майже 1:1.'],
-    ['dl',  'Глибина сцени (ближній ↔ дальній шар)', 0, 8, .05, 'Наскільки далеко один від одного ближній і дальній шари. Більше = сильніший паралакс між шарами. Для «коробки» роби порівнянною з відстанню.'],
+    ['d0',  'Відстань до зображення за склом', 0, 60, .05, 'У відстанях від очей до екрана. 0 = зображення на склі (макет), 3 = у 3 рази далі за екран, 10 = дуже далеко. Більше = картинка їде за головою майже 1:1.'],
+    ['dl',  'Глибина сцени (ближній ↔ дальній шар)', 0, 120, .05, 'Наскільки далеко один від одного ближній і дальній шари. Більше = сильніший паралакс між шарами. Для «коробки» роби порівнянною з відстанню.'],
     ['pv',  'Що стоїть на склі (точка опори)', 0, 1, .01, '0 = усе перед склом, 0.5 = середина сцени на склі, 1 = усе за склом.'],
     ['gain','Чутливість до руху голови', 0, 4, .05, 'Множник зсуву. 1 = як є, більше = швидше їде.'],
-    ['dz',  'Масштаб шарів від відстані до екрана', 0, 8, .05, 'Наскільки шари збільшуються/зменшуються, коли підходиш ближче чи далі. 0 = не змінюється.'],
+    ['dz',  'Масштаб шарів від відстані до екрана', 0, 120, .05, 'Наскільки шари збільшуються/зменшуються, коли підходиш ближче чи далі. 0 = не змінюється.'],
     ['zoom','Статичне збільшення', .5, 4, .05, '1 = без збільшення. Більше = видно менший шматок картинки.'],
     ['safe','Межа зсуву (м\'яке обмеження)', 0, .5, .01, 'Максимальний зсув шару у частці кадру, далі зсув стишується. 0 = без обмеження.'],
     ['edge','Затухання за краєм зображення', 0, .1, .005, 'Ширина м\'якого краю, за яким темрява (колір вільного місця). 0 = вимкнено (край розтягується).']
@@ -868,6 +868,24 @@ let syncPanel = () => {};
     row.innerHTML = '<label>' + name + ': <b id="lv_' + k + '"></b></label><input type="range" id="lr_' + k + '" min="' + mn + '" max="' + mx + '" step="' + stp + '"><small>' + hint + '</small>';
     labBody.appendChild(row); labRows[k] = row;
   });
+  /* ---- Метри: задаєш реальні відстані, решта рахується ---- */
+  const mBox = document.createElement('div'); mBox.style.cssText = 'margin-top:12px;padding:8px;border:1px dashed rgba(120,200,255,.5);border-radius:8px';
+  mBox.innerHTML = '<b>Реальні розміри (в метрах)</b><br><small>Скільки метрів за «склом» стоїть найближчий предмет (напр. персонаж) і найдальший (кінець коридору). Відстань від твого ока до екрана береться з поля нижче.</small>' +
+    '<div style="margin-top:6px"><label>Найближчий (м): <input type="number" id="m_n" step="0.1" min="0" style="width:70px"></label> ' +
+    '<label>Найдальший (м): <input type="number" id="m_f" step="0.5" min="0.1" style="width:70px"></label> ' +
+    '<label>Екран від ока (см): <input type="number" id="m_d" step="1" min="10" style="width:70px"></label></div>' +
+    '<button id="m_apply" style="margin-top:8px">Застосувати метри</button>';
+  labBody.appendChild(mBox);
+  const mApply = () => {
+    const L = photo.st.lab;
+    L.mn = Math.max(0, +document.getElementById('m_n').value || 0);
+    L.mf = Math.max(L.mn + .1, +document.getElementById('m_f').value || 10);
+    L.md = Math.max(10, +document.getElementById('m_d').value || 35);
+    const d = L.md / 100;                          // відстань до екрана, м
+    L.d0 = L.mn / d; L.dl = (L.mf - L.mn) / d; L.dz = L.dl;
+    L.pv = 1; L.zoom = 1; L.safe = 0; L.edge = .03; L.on = true;
+    labSync(); photo.save && photo.save();
+  };
   const labBtns = document.createElement('div'); labBtns.style.cssText = 'margin-top:12px;display:flex;gap:8px;flex-wrap:wrap';
   labBtns.innerHTML = '<button id="lb_back">За склом</button><button id="lb_dio">Діорама</button><button id="lb_box">Коробка</button><button id="lb_win">Вікно (збільшення)</button><button id="lb_copy">Скопіювати значення</button><button id="lb_reset">Скинути</button>';
   labBody.appendChild(labBtns);
@@ -878,9 +896,11 @@ let syncPanel = () => {};
     lb_win: { d0:6, dl:3.6, pv:.5, gain:1, dz:3.6, zoom:2.2, safe:.12, edge:.025 }
   };
   const labSync = () => {
+    document.getElementById('m_n').value = photo.st.lab.mn; document.getElementById('m_f').value = photo.st.lab.mf; document.getElementById('m_d').value = photo.st.lab.md;
     document.getElementById('lab_on').checked = photo.st.lab.on;
     LABS.forEach(([k]) => { const r = document.getElementById('lr_' + k); r.value = photo.st.lab[k]; document.getElementById('lv_' + k).textContent = (+photo.st.lab[k]).toFixed(3).replace(/0+$/, '').replace(/\.$/, ''); });
   };
+  document.getElementById('m_apply').onclick = mApply;
   document.getElementById('lab_on').onchange = e => { photo.st.lab.on = e.target.checked; photo.save && photo.save(); };
   LABS.forEach(([k]) => { document.getElementById('lr_' + k).oninput = e => { photo.st.lab[k] = +e.target.value; document.getElementById('lv_' + k).textContent = (+e.target.value).toFixed(3).replace(/0+$/, '').replace(/\.$/, ''); photo.save && photo.save(); }; });
   Object.keys(PRESETS).forEach(id => { document.getElementById(id).onclick = () => { Object.assign(photo.st.lab, PRESETS[id], { on:true }); labSync(); photo.save && photo.save(); }; });
