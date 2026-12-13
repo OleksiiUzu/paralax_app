@@ -869,9 +869,10 @@ let syncPanel = () => {};
     labBody.appendChild(row); labRows[k] = row;
   });
   const labBtns = document.createElement('div'); labBtns.style.cssText = 'margin-top:12px;display:flex;gap:8px;flex-wrap:wrap';
-  labBtns.innerHTML = '<button id="lb_dio">Діорама</button><button id="lb_box">Коробка</button><button id="lb_win">Вікно (збільшення)</button><button id="lb_copy">Скопіювати значення</button><button id="lb_reset">Скинути</button>';
+  labBtns.innerHTML = '<button id="lb_back">За склом</button><button id="lb_dio">Діорама</button><button id="lb_box">Коробка</button><button id="lb_win">Вікно (збільшення)</button><button id="lb_copy">Скопіювати значення</button><button id="lb_reset">Скинути</button>';
   labBody.appendChild(labBtns);
   const PRESETS = {
+    lb_back: { d0:1, dl:1.5, pv:1, gain:1, dz:1.5, zoom:.9, safe:0, edge:.03 },
     lb_dio: { d0:0, dl:.045, pv:.5, gain:1, dz:.585, zoom:1, safe:.1, edge:0 },
     lb_box: { d0:3.9, dl:2.4, pv:.5, gain:1, dz:2.4, zoom:1, safe:0, edge:.025 },
     lb_win: { d0:6, dl:3.6, pv:.5, gain:1, dz:3.6, zoom:2.2, safe:.12, edge:.025 }
