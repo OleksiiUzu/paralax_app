@@ -86,6 +86,7 @@ button.on{background:rgba(0,140,220,.85)}
     <label style="margin-top:10px"><input type="checkbox" id="c_mask"> Маска персонажа з карти глибини (темні ділянки = прозорі; лише для персонажа без прозорості)</label>
     <label style="margin-top:10px"><input type="checkbox" id="c_fill"> Заповнювати екран (обрізає краї; інакше показується все зображення)</label>
     <label style="margin-top:10px">Колір вільного місця <input type="color" id="c_bgc" value="#000000" style="vertical-align:middle"></label>
+    <details id="labBox" style="margin-top:14px;border:1px solid rgba(120,200,255,.4);border-radius:10px;padding:8px 10px"><summary style="cursor:pointer;font-weight:600">Лабораторія: ручне налаштування</summary><div id="labBody"></div></details>
   </div>
   <div class="row"><label>Зберегти як сцену в галерею (одне зображення/відео з глибиною + налаштування)</label>
     <input type="text" id="sc_name" maxlength="60" placeholder="Назва (необов'язково)" style="width:100%;padding:9px;background:#0b1730;color:#fff;border:1px solid rgba(120,200,255,.55);border-radius:8px;font-size:15px">
@@ -141,6 +142,7 @@ setInterval(() => {
     (isSecureContext ? '' : ' → ПОТРІБЕН https або localhost, див. інструкцію');
 }, 500);
 const BASE_Z = 5, DEPTH = 7, K = 7;
+const LABD = { on:false, d0:0, dl:.045, pv:.5, gain:1, dz:.585, zoom:1, safe:.1, edge:0 };   // ручні значення «Лабораторії»
 const S = { mode:'gyro', ex:0, ey:0, ez:BASE_Z, tx:0, ty:0, tz:BASE_Z, invx:false, invy:false };
 function msg(t){ msgEl.textContent = t || ''; }
 const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
@@ -547,15 +549,16 @@ const photo = (() => {
   const glc = document.getElementById('gl');
   let gl = null;
   try{ gl = glc.getContext('webgl', { alpha:false, antialias:false, premultipliedAlpha:false }); }catch(_){ gl = null; }
-  const st = { on:false, strength:1, appr:13, scale:0, haze:.4, hzc:'#8aa0c8', bias:0, invert:false, fill:false, bgc:'#000000', mask:false, vmode:'two' };
+  const st = { lab:Object.assign({}, LABD), on:false, strength:1, appr:13, scale:0, haze:.4, hzc:'#8aa0c8', bias:0, invert:false, fill:false, bgc:'#000000', mask:false, vmode:'two' };
   try{ const o = JSON.parse(localStorage.getItem('pv_photo') || '{}');
        if (typeof o.strength === 'number') st.strength = o.strength;
        if (typeof o.appr === 'number') st.appr = o.appr;
        if (typeof o.scale === 'number') st.scale = o.scale;
+       if (o.lab && typeof o.lab === 'object') st.lab = Object.assign({}, LABD, o.lab);
        if (typeof o.haze === 'number') st.haze = o.haze; if (typeof o.hzc === 'string') st.hzc = o.hzc;
        if (typeof o.bias === 'number') st.bias = o.bias;
        st.invert = !!o.invert; st.fill = !!o.fill; st.mask = !!o.mask; if (typeof o.bgc === 'string') st.bgc = o.bgc; if (['two','sbs','tb'].includes(o.vmode)) st.vmode = o.vmode; }catch(_){}
-  const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ strength:st.strength, appr:st.appr, scale:st.scale, haze:st.haze, hzc:st.hzc, bias:st.bias, invert:st.invert, fill:st.fill, bgc:st.bgc, mask:st.mask, vmode:st.vmode })); }catch(_){} };
+  const save = () => { try{ localStorage.setItem('pv_photo', JSON.stringify({ lab:st.lab, strength:st.strength, appr:st.appr, scale:st.scale, haze:st.haze, hzc:st.hzc, bias:st.bias, invert:st.invert, fill:st.fill, bgc:st.bgc, mask:st.mask, vmode:st.vmode })); }catch(_){} };
   const api = { st, ok: !!gl, have:{ bg:false, bgd:false, ch:false, chd:false }, meta:{ A:1, Ac:1, hasAlpha:false }, src:{ bg:null, bgd:null, ch:null, chd:null, v1:null, v2:null }, mediaChanged:null };
   if (!gl) return api;
 
@@ -567,11 +570,11 @@ uniform sampler2D uImg; uniform sampler2D uDep;
 uniform float uScreenA, uFrameA, uFill, uZoom, uInvert, uBias, uChar, uHasAlpha, uMask, uSteps;
 uniform vec2 uP; uniform vec2 uSize;
 uniform vec4 uImgRect; uniform vec4 uDepRect;
-uniform float uU; uniform float uDz; uniform float uDl; uniform float uPv; uniform float uHz; uniform vec3 uHzC; uniform float uD0; uniform float uEdge;
+uniform float uU; uniform float uDz; uniform float uDl; uniform float uPv; uniform float uHz; uniform vec3 uHzC; uniform float uD0; uniform float uEdge; uniform float uEdgeW;
 // Ефект «вікна»: ближче до екрана — дальні шари зменшуються, ближчі збільшуються (проекція з відстані Z: s = u(1+d)/(u+d))
 float zs(float h){ float dn = uD0 + (uPv - h) * uDz; return clamp(uU * (1.0 + dn) / max(uU + dn, 0.03), 0.1, 10.0); }
 // межа «коробки»: за краєм зображення — темрява (колір вільного місця) з м'яким переходом
-float edgeF(vec2 t){ if (uEdge < 0.5) return 1.0; vec2 e = min(t, 1.0 - t); return smoothstep(-0.025, 0.0, min(e.x, e.y)); }   // затухання назовні від краю, тож у нейтралі зображення не змінюється
+float edgeF(vec2 t){ if (uEdge < 0.5) return 1.0; vec2 e = min(t, 1.0 - t); return smoothstep(-uEdgeW, 0.0, min(e.x, e.y)); }   // затухання назовні від краю, тож у нейтралі зображення не змінюється
 vec2 warp(vec2 p, float h){ return (p - 0.5) / zs(h) + 0.5; }   // масштаб шару при зміні відстані (центр = вісь екрана)
 // бічний паралакс шару на глибині D=(0.5-h)*uDl за екраном: зсув у текстурі = Q·D/(1+D); P тут = Q (зсув на одиницю глибини)
 vec2 lat(vec2 Q, float h){ float dn = uD0 + (uPv - h) * uDl; return Q * (dn / max(1.0 + dn, 0.1)); }
@@ -651,7 +654,7 @@ void main(){
     gl.linkProgram(prog); if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
   }catch(err){ api.ok = false; api.err = String(err.message || err); return api; }
   gl.useProgram(prog);
-  ['uImg','uDep','uScreenA','uFrameA','uFill','uZoom','uInvert','uBias','uChar','uHasAlpha','uMask','uSteps','uU','uDz','uDl','uPv','uHz','uHzC','uD0','uEdge','uP','uSize','uImgRect','uDepRect'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  ['uImg','uDep','uScreenA','uFrameA','uFill','uZoom','uInvert','uBias','uChar','uHasAlpha','uMask','uSteps','uU','uDz','uDl','uPv','uHz','uHzC','uD0','uEdge','uEdgeW','uP','uSize','uImgRect','uDepRect'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, 'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
@@ -686,13 +689,13 @@ void main(){
     const ok = document.getElementById('ok_' + key); if (ok) ok.textContent = '✓ ' + c.width + '×' + c.height;
   };
 
-  let curSteps = 36, curU = 1, curDz = 0, curDl = 0, curPv = .5, curD0 = 0;
+  let curSteps = 36, curU = 1, curDz = 0, curDl = 0, curPv = .5, curD0 = 0, curEdge = 0;
   function layer(img, dep, isChar, A, Af, P, zoom, size, ir, dr){
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img); gl.uniform1i(U.uImg, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, dep); gl.uniform1i(U.uDep, 1);
     gl.uniform1f(U.uScreenA, A); gl.uniform1f(U.uFrameA, Af); gl.uniform1f(U.uFill, st.fill ? 1 : 0); gl.uniform1f(U.uZoom, zoom);
     gl.uniform1f(U.uInvert, st.invert ? 1 : 0); gl.uniform1f(U.uBias, st.bias); gl.uniform1f(U.uChar, isChar ? 1 : 0);
-    gl.uniform1f(U.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform1f(U.uMask, st.mask ? 1 : 0); gl.uniform1f(U.uSteps, curSteps); gl.uniform1f(U.uU, curU); gl.uniform1f(U.uDz, curDz); gl.uniform1f(U.uDl, curDl); gl.uniform1f(U.uPv, curPv); gl.uniform1f(U.uD0, curD0); gl.uniform1f(U.uEdge, curD0 > 0.01 ? 1 : 0); gl.uniform1f(U.uHz, st.haze); { const hc = hex2rgb(st.hzc); gl.uniform3f(U.uHzC, hc[0], hc[1], hc[2]); }
+    gl.uniform1f(U.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform1f(U.uMask, st.mask ? 1 : 0); gl.uniform1f(U.uSteps, curSteps); gl.uniform1f(U.uU, curU); gl.uniform1f(U.uDz, curDz); gl.uniform1f(U.uDl, curDl); gl.uniform1f(U.uPv, curPv); gl.uniform1f(U.uD0, curD0); gl.uniform1f(U.uEdge, curEdge > 0 ? 1 : 0); gl.uniform1f(U.uEdgeW, Math.max(curEdge, 1e-4)); gl.uniform1f(U.uHz, st.haze); { const hc = hex2rgb(st.hzc); gl.uniform3f(U.uHzC, hc[0], hc[1], hc[2]); }
     gl.uniform2f(U.uP, P[0], P[1]); gl.uniform2f(U.uSize, size[0], size[1]);
     gl.uniform4f(U.uImgRect, ir[0], ir[1], ir[2], ir[3]); gl.uniform4f(U.uDepRect, dr[0], dr[1], dr[2], dr[3]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -781,15 +784,19 @@ void main(){
     const DB = 0.045 * st.strength;                                    // глибина сцени, узгоджена з силою паралакса
     curDl = clamp(st.strength * (0.045 + 0.6 * curD0), 0, 6);         // глибина сцени росте разом із відстанню (далекий світ глибокий), тож паралакс між шарами лишається
     curDz = clamp(Math.max(DB * st.appr, curDl), 0, 6);                // глибина для ефекту наближення
+    const LB = st.lab.on ? st.lab : null;                              // ручне налаштування (лабораторія) перекриває формули вище
+    if (LB){ curD0 = LB.d0; curDl = LB.dl; curPv = LB.pv; curDz = LB.dz; }
+    curEdge = LB ? LB.edge : (curD0 > 0.01 ? .025 : 0);
     const mag = 0.10 * st.strength;                              // різниця зсувів near/far при повному нахилі
     const sq = Math.sqrt(Af);                                         // однаковий зсув в пікселях по обох осях
     const KQ = .10 / .045;                                                                      // фізичний зсув на одиницю глибини (від сили не залежить)
-    const P = neutral ? [0, 0] : [ -(S.ex / RANGE) * KQ / sq, -(S.ey / RANGE) * KQ * sq ];     // Q
+    const gH = LB ? LB.gain : 1;
+    const P = neutral ? [0, 0] : [ -(S.ex / RANGE) * KQ * gH / sq, -(S.ey / RANGE) * KQ * gH * sq ];     // Q
     const shMax = Math.max(Math.abs(P[0]), Math.abs(P[1])) * (curDl / 2) / Math.max(1 - curDl / 2, .2);
     // м'яке обмеження (tanh): при великій глибині зсув не виходить за межі кадру й не рве шари; у «макеті» не діє
-    const SAFE = .10, kn = (curD0 > 0.01 || shMax <= 1e-6) ? 1 : Math.tanh(shMax / SAFE) * SAFE / shMax;
+    const SAFE = LB ? Math.max(LB.safe, 1e-3) : .10, noKnee = LB ? LB.safe <= 0 : curD0 > 0.01, kn = (noKnee || shMax <= 1e-6) ? 1 : Math.tanh(shMax / SAFE) * SAFE / shMax;
     if (kn < 1){ P[0] *= kn; P[1] *= kn; }
-    const zoom = st.fill ? 1 / (1 - clamp(shMax * kn * 2, 0, 0.8)) : 1;   // масштаб не змінюється ніколи (збільшення лише якщо сам увімкнеш «Заповнювати екран»)
+    const zoom = (st.fill ? 1 / (1 - clamp(shMax * kn * 2, 0, 0.8)) : 1) * (LB ? LB.zoom : 1);   // масштаб не змінюється ніколи (збільшення лише якщо сам увімкнеш «Заповнювати екран»)
     let size = [1, 1];                                                // прямокутник персонажа в межах кадру (без розтягування)
     if (haveBg && have.ch){ const Ac = api.meta.Ac; size = Ac >= Af ? [1, Af / Ac] : [Ac / Af, 1]; }
     const FULL = [0, 0, 1, 1];
@@ -840,6 +847,49 @@ let syncPanel = () => {};
   const rs = document.getElementById('r_str'), rb = document.getElementById('r_bias'), ci = document.getElementById('c_inv');
   rs.value = Math.round(photo.st.strength * 100); document.getElementById('v_str').textContent = rs.value;
   const rsc = document.getElementById('r_scale'); rsc.value = Math.round(photo.st.scale * 100); document.getElementById('v_scale').textContent = rsc.value;
+  /* ---- Лабораторія: усі фізичні параметри вручну ---- */
+  const LABS = [
+    ['d0',  'Відстань до зображення за склом', 0, 20, .05, 'У відстанях від очей до екрана. 0 = зображення на склі (макет), 3 = у 3 рази далі за екран, 10 = дуже далеко. Більше = картинка їде за головою майже 1:1.'],
+    ['dl',  'Глибина сцени (ближній ↔ дальній шар)', 0, 8, .05, 'Наскільки далеко один від одного ближній і дальній шари. Більше = сильніший паралакс між шарами. Для «коробки» роби порівнянною з відстанню.'],
+    ['pv',  'Що стоїть на склі (точка опори)', 0, 1, .01, '0 = усе перед склом, 0.5 = середина сцени на склі, 1 = усе за склом.'],
+    ['gain','Чутливість до руху голови', 0, 4, .05, 'Множник зсуву. 1 = як є, більше = швидше їде.'],
+    ['dz',  'Масштаб шарів від відстані до екрана', 0, 8, .05, 'Наскільки шари збільшуються/зменшуються, коли підходиш ближче чи далі. 0 = не змінюється.'],
+    ['zoom','Статичне збільшення', .5, 4, .05, '1 = без збільшення. Більше = видно менший шматок картинки.'],
+    ['safe','Межа зсуву (м\'яке обмеження)', 0, .5, .01, 'Максимальний зсув шару у частці кадру, далі зсув стишується. 0 = без обмеження.'],
+    ['edge','Затухання за краєм зображення', 0, .1, .005, 'Ширина м\'якого краю, за яким темрява (колір вільного місця). 0 = вимкнено (край розтягується).']
+  ];
+  const labBody = document.getElementById('labBody');
+  const labOn = document.createElement('label'); labOn.style.cssText = 'display:block;margin-top:8px';
+  labOn.innerHTML = '<input type="checkbox" id="lab_on"> Увімкнути ручні значення (перекривають повзунки вище)';
+  labBody.appendChild(labOn);
+  const labRows = {};
+  LABS.forEach(([k, name, mn, mx, stp, hint]) => {
+    const row = document.createElement('div'); row.style.marginTop = '10px';
+    row.innerHTML = '<label>' + name + ': <b id="lv_' + k + '"></b></label><input type="range" id="lr_' + k + '" min="' + mn + '" max="' + mx + '" step="' + stp + '"><small>' + hint + '</small>';
+    labBody.appendChild(row); labRows[k] = row;
+  });
+  const labBtns = document.createElement('div'); labBtns.style.cssText = 'margin-top:12px;display:flex;gap:8px;flex-wrap:wrap';
+  labBtns.innerHTML = '<button id="lb_dio">Діорама</button><button id="lb_box">Коробка</button><button id="lb_win">Вікно (збільшення)</button><button id="lb_copy">Скопіювати значення</button><button id="lb_reset">Скинути</button>';
+  labBody.appendChild(labBtns);
+  const PRESETS = {
+    lb_dio: { d0:0, dl:.045, pv:.5, gain:1, dz:.585, zoom:1, safe:.1, edge:0 },
+    lb_box: { d0:3.9, dl:2.4, pv:.5, gain:1, dz:2.4, zoom:1, safe:0, edge:.025 },
+    lb_win: { d0:6, dl:3.6, pv:.5, gain:1, dz:3.6, zoom:2.2, safe:.12, edge:.025 }
+  };
+  const labSync = () => {
+    document.getElementById('lab_on').checked = photo.st.lab.on;
+    LABS.forEach(([k]) => { const r = document.getElementById('lr_' + k); r.value = photo.st.lab[k]; document.getElementById('lv_' + k).textContent = (+photo.st.lab[k]).toFixed(3).replace(/0+$/, '').replace(/\.$/, ''); });
+  };
+  document.getElementById('lab_on').onchange = e => { photo.st.lab.on = e.target.checked; photo.save && photo.save(); };
+  LABS.forEach(([k]) => { document.getElementById('lr_' + k).oninput = e => { photo.st.lab[k] = +e.target.value; document.getElementById('lv_' + k).textContent = (+e.target.value).toFixed(3).replace(/0+$/, '').replace(/\.$/, ''); photo.save && photo.save(); }; });
+  Object.keys(PRESETS).forEach(id => { document.getElementById(id).onclick = () => { Object.assign(photo.st.lab, PRESETS[id], { on:true }); labSync(); photo.save && photo.save(); }; });
+  document.getElementById('lb_reset').onclick = () => { photo.st.lab = Object.assign({}, LABD); labSync(); photo.save && photo.save(); };
+  document.getElementById('lb_copy').onclick = () => {
+    const txt = JSON.stringify(photo.st.lab);
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => msg('Скопійовано: ' + txt), () => prompt('Скопіюй вручну:', txt));
+    else prompt('Скопіюй вручну:', txt);
+  };
+  labSync(); photo.labSync = labSync;
   const rh = document.getElementById('r_haze'), chz = document.getElementById('c_hz'); rh.value = Math.round(photo.st.haze * 100); chz.value = photo.st.hzc; document.getElementById('v_haze').textContent = rh.value;
   const rd = document.getElementById('r_dist'); rd.value = Math.round(photo.st.appr * 100); document.getElementById('v_dist').textContent = rd.value;
   rb.value = Math.round(photo.st.bias * 100);     document.getElementById('v_bias').textContent = rb.value;
@@ -861,6 +911,7 @@ let syncPanel = () => {};
     if (photo.st.on && photo.playVideos){ photo.playVideos(false); photo.playVideos(true); }
   };
   syncPanel = () => {
+    if (photo.labSync) photo.labSync();
     rs.value = Math.round(photo.st.strength * 100); document.getElementById('v_str').textContent = rs.value;
     rd.value = Math.round(photo.st.appr * 100); document.getElementById('v_dist').textContent = rd.value;
     rsc.value = Math.round(photo.st.scale * 100); document.getElementById('v_scale').textContent = rsc.value;
@@ -951,7 +1002,7 @@ const KEYS = ['bg','bgd','ch','chd','v1','v2'];
       name: name || (old ? old.name : 'Сцена ' + new Date().toLocaleDateString('uk-UA')),
       created: old ? old.created : Date.now(), updated: Date.now(), thumb: thumb(), size,
       kinds: { vid: !!files.v1, ch: !!files.ch },
-      settings: { strength:photo.st.strength, appr:photo.st.appr, scale:photo.st.scale, haze:photo.st.haze, hzc:photo.st.hzc, bias:photo.st.bias, invert:photo.st.invert, fill:photo.st.fill, bgc:photo.st.bgc, mask:photo.st.mask, vmode:photo.st.vmode }
+      settings: { lab:Object.assign({}, photo.st.lab), strength:photo.st.strength, appr:photo.st.appr, scale:photo.st.scale, haze:photo.st.haze, hzc:photo.st.hzc, bias:photo.st.bias, invert:photo.st.invert, fill:photo.st.fill, bgc:photo.st.bgc, mask:photo.st.mask, vmode:photo.st.vmode }
     };
     try{ await store.put(meta, files); }catch(e){ msg('Не вдалося зберегти (мало місця?) ' + ((e && e.name) || '')); return null; }
     try{ if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(_){}
@@ -962,7 +1013,7 @@ const KEYS = ['bg','bgd','ch','chd','v1','v2'];
     const meta = (await store.list()).find(m => m.id === id); if (!meta) return false;
     const f = await store.files(id);
     photo.resetAll();
-    Object.assign(photo.st, meta.settings || {}); photo.save && photo.save(); syncPanel();
+    Object.assign(photo.st, meta.settings || {}); photo.st.lab = Object.assign({}, LABD, photo.st.lab || {}); photo.save && photo.save(); syncPanel();
     for (const k of ['bg', 'bgd', 'ch', 'chd']) if (f[k]){ try{ photo.setImage(k, await blobToImg(f[k])); photo.src[k] = f[k]; }catch(_){} }
     for (const k of ['v1', 'v2']) if (f[k]){ try{ await photo.setVideo(f[k], k); photo.src[k] = f[k]; }catch(_){ msg('Не вдалося відкрити відео зі сцени'); } }
     cur = id; remember(id); refreshUpd();
