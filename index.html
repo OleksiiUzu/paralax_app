@@ -15,6 +15,9 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 button{background:rgba(15,25,45,.78);color:#fff;border:1px solid rgba(120,200,255,.55);border-radius:10px;padding:10px 13px;font-size:15px}
 button.on{background:rgba(0,140,220,.85)}
 #msg{position:fixed;top:calc(8px + env(safe-area-inset-top));left:56px;right:56px;font-size:13px;opacity:.9;text-align:center;pointer-events:none;text-shadow:0 0 4px #000;z-index:2}
+#sceneNav{position:fixed;right:8px;top:50%;transform:translateY(-50%);z-index:3;display:none;flex-direction:column;gap:10px}
+#sceneNav button{width:46px;height:46px;border-radius:50%;padding:0;font-size:20px;line-height:1;background:rgba(8,20,45,.55);border:1px solid rgba(120,200,255,.6);color:#fff;backdrop-filter:blur(4px)}
+#sceneNav button:active{background:rgba(40,120,200,.8)}
 #toggle{position:fixed;top:calc(6px + env(safe-area-inset-top));right:8px;z-index:3;padding:6px 11px;font-size:16px}
 #pp{position:fixed;inset:0;z-index:9;background:rgba(0,5,15,.96);overflow:auto;padding:16px 16px calc(24px + env(safe-area-inset-bottom));display:none;font-size:15px;line-height:1.4}
 #pp h3{margin:0 0 6px;font-size:19px}
@@ -94,6 +97,7 @@ button.on{background:rgba(0,140,220,.85)}
   <div style="display:flex;gap:8px;flex-wrap:wrap"><button id="p_demo">Демо</button><button id="p_on">Показати</button><button id="p_close">Закрити</button></div>
 </div>
 <button id="toggle">⚙</button>
+<div id="sceneNav"><button id="navPrev" title="Попередня сцена">⏮</button><button id="navNext" title="Наступна сцена">⏭</button></div>
 <div id="ui">
   <button data-m="gyro" class="on">Гіроскоп</button>
   <button data-m="cam">Камера</button>
@@ -1250,10 +1254,32 @@ const KEYS = ['bg','bgd','ch','chd','v1','v2'];
   async function refreshUpd(){
     const items = await store.list();
     cntEl.textContent = 'У галереї збережено сцен: ' + items.length;
+    document.getElementById('sceneNav').style.display = items.length > 1 ? 'flex' : 'none';
     const m = cur && items.find(x => x.id === cur);
     if (!m){ cur = null; updBtn.style.display = 'none'; return; }
     updBtn.style.display = ''; updBtn.textContent = 'Оновити «' + m.name.slice(0, 22) + '»';
   }
+  /* ---- кнопки «наступна / попередня сцена» на екрані ---- */
+  let navBusy = false, navTimer = 0, navPend = 0;
+  async function stepScene(dir){
+    if (navBusy){ navPend = dir; return; } navBusy = true;
+    try{
+      const items = (await store.list()).sort((a, b) => a.created - b.created);       // стабільний порядок: від найстарішої до найновішої
+      if (items.length < 2){ msg('У галереї менше двох сцен'); return; }
+      let i = items.findIndex(m => m.id === cur);
+      i = i < 0 ? (dir > 0 ? 0 : items.length - 1) : (i + dir + items.length) % items.length;
+      if (await load(items[i].id)){
+        gal.style.display = 'none'; setPhotoMode(true);
+        msg((i + 1) + '/' + items.length + ' · ' + items[i].name); clearTimeout(navTimer); navTimer = setTimeout(() => msg(''), 2200);
+      }
+    }catch(e){ msg('Не вдалося перемкнути сцену'); }
+    finally{ navBusy = false; if (navPend){ const d = navPend; navPend = 0; stepScene(d); } }
+  }
+  const navEl = document.getElementById('sceneNav');
+  ['pointerdown', 'touchstart', 'touchend', 'mousedown'].forEach(ev => navEl.addEventListener(ev, e => e.stopPropagation(), { passive:true }));
+  document.getElementById('navNext').onclick = () => stepScene(1);
+  document.getElementById('navPrev').onclick = () => stepScene(-1);
+  addEventListener('keydown', e => { if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return; if (e.key === 'ArrowRight') stepScene(1); else if (e.key === 'ArrowLeft') stepScene(-1); });
   photo.mediaChanged = () => { cur = null; refreshUpd(); };     // інші файли = вже інша сцена
   document.getElementById('photoCfg').addEventListener('click', refreshUpd);
   document.getElementById('sc_save').onclick = async () => {
@@ -1286,6 +1312,7 @@ const KEYS = ['bg','bgd','ch','chd','v1','v2'];
       if (last && last !== cur){ if (await load(last)) setPhotoMode(true); }
       else if (cur) setPhotoMode(true);
     }catch(_){}
+    refreshUpd();
   })();
 })();
 function makeDemo(){
