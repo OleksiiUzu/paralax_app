@@ -142,7 +142,7 @@ setInterval(() => {
     (isSecureContext ? '' : ' → ПОТРІБЕН https або localhost, див. інструкцію');
 }, 500);
 const BASE_Z = 5, DEPTH = 7, K = 7;
-const T3D = { on:true, fov:60, near:2.5, far:10, dist:35, gain:1, thick:.5, dgain:.4 };   // справжній 3D: кут огляду фото (°), глибина в метрах, відстань до екрана (см)
+const T3D = { on:true, fov:60, near:2.5, far:10, dist:35, gain:1, thick:.5, dgain:.4, walk:1, inv:0 };   // справжній 3D: кут огляду фото (°), глибина в метрах, відстань до екрана (см)
 const LABD = { on:false, d0:0, dl:.045, pv:.5, gain:1, dz:.585, zoom:1, safe:.1, edge:0, mn:2.5, mf:10, md:35, inv:0 };   // ручні значення «Лабораторії»
 const S = { mode:'gyro', ex:0, ey:0, ez:BASE_Z, tx:0, ty:0, tz:BASE_Z, invx:false, invy:false };
 function msg(t){ msgEl.textContent = t || ''; }
@@ -652,7 +652,7 @@ void main(){
 varying vec2 vUv;
 uniform sampler2D uImg; uniform sampler2D uDep;
 uniform float uScreenA, uFrameA, uFill, uInvert, uBias, uChar, uHasAlpha, uMask, uSteps, uHz, uEdgeW, uD0;
-uniform vec2 uSize; uniform vec2 uT; uniform vec2 uW; uniform vec3 uE; uniform vec3 uHzC;
+uniform vec2 uSize; uniform vec2 uT; uniform vec2 uW; uniform vec3 uE; uniform vec3 uHzC; uniform float uShift;
 uniform vec4 uImgRect; uniform vec4 uDepRect;
 vec2 gS;
 vec2 mapI(vec2 tc){ return clamp(tc, 0.002, 0.998) * uImgRect.zw + uImgRect.xy; }
@@ -683,9 +683,10 @@ vec2 frameUv(){
 // на глибині w має координати x = E.xy + (gS - E.xy)*(d+w)/d. Камера фото стоїть у нейтральному положенні ока (відстань uD0) і дивиться
 // на ту саму точку під кутом x/(d0+w); тому в нейтралі видно все зображення, а при русі ока перспектива змінюється геометрично точно.
 vec2 uvAt(float h){
-  float w = uW.x + (uW.y - uW.x) * (1.0 - h);
-  vec2 x = uE.xy + (gS - uE.xy) * ((uE.z + w) / uE.z);
-  vec2 uv = 0.5 + x / (2.0 * uT * (uD0 + w));
+  float w0 = uW.x + (uW.y - uW.x) * (1.0 - h);       // глибина точки у фото
+  float w = w0 - uShift;                               // справжня глибина: ти зробив крок до сцени на uShift
+  vec2 x = uE.xy + (gS - uE.xy) * (max(uE.z + w, 0.01) / uE.z);
+  vec2 uv = 0.5 + x / (2.0 * uT * (uD0 + w0));
   return (uv - 0.5) / uSize + 0.5;
 }
 void main(){
@@ -738,7 +739,7 @@ void main(){
   try{
     prog3 = gl.createProgram(); gl.attachShader(prog3, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog3, sh(gl.FRAGMENT_SHADER, FS3));
     gl.linkProgram(prog3); if (!gl.getProgramParameter(prog3, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog3));
-    ['uImg','uDep','uScreenA','uFrameA','uFill','uInvert','uBias','uChar','uHasAlpha','uMask','uSteps','uHz','uHzC','uEdgeW','uD0','uSize','uT','uW','uE','uImgRect','uDepRect'].forEach(n => U3[n] = gl.getUniformLocation(prog3, n));
+    ['uImg','uDep','uScreenA','uFrameA','uFill','uInvert','uBias','uChar','uHasAlpha','uMask','uSteps','uHz','uHzC','uEdgeW','uD0','uSize','uT','uW','uE','uShift','uImgRect','uDepRect'].forEach(n => U3[n] = gl.getUniformLocation(prog3, n));
   }catch(err){ prog3 = null; api.t3err = String(err.message || err); }
   gl.useProgram(prog);
   ['uImg','uDep','uScreenA','uFrameA','uFill','uZoom','uInvert','uBias','uChar','uHasAlpha','uMask','uSteps','uU','uDz','uDl','uPv','uHz','uHzC','uD0','uEdge','uEdgeW','uP','uSize','uImgRect','uDepRect'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
@@ -847,14 +848,14 @@ void main(){
     }
   }
 
-  function layer3(img, dep, isChar, A, Af, size, ir, dr, T, wn, wf, E, d0, hz, hzc){
+  function layer3(img, dep, isChar, A, Af, size, ir, dr, T, wn, wf, E, d0, hz, hzc, shift){
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, img); gl.uniform1i(U3.uImg, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, dep); gl.uniform1i(U3.uDep, 1);
     gl.uniform1f(U3.uScreenA, A); gl.uniform1f(U3.uFrameA, Af); gl.uniform1f(U3.uFill, st.fill ? 1 : 0);
     gl.uniform1f(U3.uInvert, st.invert ? 1 : 0); gl.uniform1f(U3.uBias, st.bias); gl.uniform1f(U3.uChar, isChar ? 1 : 0);
     gl.uniform1f(U3.uHasAlpha, api.meta.hasAlpha ? 1 : 0); gl.uniform1f(U3.uMask, st.mask ? 1 : 0); gl.uniform1f(U3.uSteps, curSteps);
     gl.uniform1f(U3.uHz, hz); gl.uniform3f(U3.uHzC, hzc[0], hzc[1], hzc[2]); gl.uniform1f(U3.uEdgeW, 0.03); gl.uniform1f(U3.uD0, d0);
-    gl.uniform2f(U3.uSize, size[0], size[1]); gl.uniform2f(U3.uT, T[0], T[1]); gl.uniform2f(U3.uW, wn, wf); gl.uniform3f(U3.uE, E[0], E[1], E[2]);
+    gl.uniform2f(U3.uSize, size[0], size[1]); gl.uniform2f(U3.uT, T[0], T[1]); gl.uniform2f(U3.uW, wn, wf); gl.uniform3f(U3.uE, E[0], E[1], E[2]); gl.uniform1f(U3.uShift, shift);
     gl.uniform4f(U3.uImgRect, ir[0], ir[1], ir[2], ir[3]); gl.uniform4f(U3.uDepRect, dr[0], dr[1], dr[2], dr[3]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
@@ -865,20 +866,24 @@ void main(){
     const d0 = clamp(T.dist, 10, 150) / 100;                                  // еталонна відстань від ока до екрана, м
     const th = Math.tan(clamp(T.fov, 10, 140) * Math.PI / 360);               // півкута огляду фото по довшій стороні
     const TT = Af >= 1 ? [th, th / Af] : [th * Af, th];
-    const d = neutral ? d0 : d0 * Math.pow(clamp(S.ez / BASE_Z, .2, 8), clamp(T.dgain, 0, 3));               // поточна відстань ока до скла
+    let ratio = neutral ? 1 : clamp(S.ez / BASE_Z, .2, 8); if (T.inv) ratio = 1 / ratio;
+    const d = Math.max(.02, d0 * Math.pow(ratio, clamp(T.dgain, 0, 3)));      // фактична відстань ока до екрана
+    const m = clamp(T.walk, 0, 1);
+    const dEye = d0 + (d - d0) * (1 - m);                                      // вікно розкривається лише частково
+    const shift = Math.min(m * (d0 - d), d0);                                  // крок до сцени: не далі, ніж екран впритул до обличчя
     const g = clamp(T.gain, 0, 10);
-    const E = neutral ? [0, 0, d0] : [S.ex * 0.14 * d * g, S.ey * 0.14 * 0.75 * d * g, d]; // зсув голови в метрах (камера: 5 см ≈ 1.0 одиниця)
+    const E = neutral ? [0, 0, d0] : [S.ex * 0.14 * d * g, S.ey * 0.14 * 0.75 * d * g, dEye]; // зсув голови в метрах (камера: 5 см ≈ 1.0 одиниця)
     const near = Math.max(0, T.near), far = Math.max(near + .05, T.far);
     let size = [1, 1];
     if (haveBg && have.ch){ const Ac = api.meta.Ac; size = Ac >= Af ? [1, Af / Ac] : [Ac / Af, 1]; }
     const FULL = [0, 0, 1, 1], hzc = hex2rgb(st.hzc);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     if (V.on){
-      if (st.vmode === 'sbs')      layer3(tex.vid, tex.vid,  false, A, Af, [1,1], [0,0,0.5,1],   [0.5,0,0.5,1], TT, near, far, E, d0, st.haze, hzc);
-      else if (st.vmode === 'tb')  layer3(tex.vid, tex.vid,  false, A, Af, [1,1], [0,0.5,1,0.5], [0,0,1,0.5],   TT, near, far, E, d0, st.haze, hzc);
-      else                         layer3(tex.vid, tex.vidd, false, A, Af, [1,1], FULL, FULL, TT, near, far, E, d0, st.haze, hzc);
-    } else if (have.bg) layer3(tex.bg, tex.bgd, false, A, Af, [1,1], FULL, FULL, TT, near, far, E, d0, st.haze, hzc);
-    if (have.ch) layer3(tex.ch, tex.chd, true, A, Af, size, FULL, FULL, TT, near, near + Math.max(.05, T.thick), E, d0, 0, hzc);
+      if (st.vmode === 'sbs')      layer3(tex.vid, tex.vid,  false, A, Af, [1,1], [0,0,0.5,1],   [0.5,0,0.5,1], TT, near, far, E, d0, st.haze, hzc, shift);
+      else if (st.vmode === 'tb')  layer3(tex.vid, tex.vid,  false, A, Af, [1,1], [0,0.5,1,0.5], [0,0,1,0.5],   TT, near, far, E, d0, st.haze, hzc, shift);
+      else                         layer3(tex.vid, tex.vidd, false, A, Af, [1,1], FULL, FULL, TT, near, far, E, d0, st.haze, hzc, shift);
+    } else if (have.bg) layer3(tex.bg, tex.bgd, false, A, Af, [1,1], FULL, FULL, TT, near, far, E, d0, st.haze, hzc, shift);
+    if (have.ch) layer3(tex.ch, tex.chd, true, A, Af, size, FULL, FULL, TT, near, near + Math.max(.05, T.thick), E, d0, 0, hzc, shift);
   }
   api.draw = function(neutral){
     const q = QPRESET[PERF.quality] || [PERF.scale, PERF.steps];   // роздільність рендера й кількість кроків
@@ -979,11 +984,15 @@ let syncPanel = () => {};
     ['dist', 'Відстань від ока до екрана (см)', 15, 100, 1, 'Як далеко ти зазвичай тримаєш телефон. Від неї залежить, наскільки «вікно» велике.'],
     ['gain', 'Чутливість до руху голови', 0.05, 5, .05, '1 = як є фізично. Якщо картинка їде занадто швидко, зменш (0.3–0.5).'],
     ['dgain','Чутливість до наближення/віддалення', 0, 2, .05, '1 = як є фізично (різко). 0 = відстань не впливає. Якщо наближення спрацьовує надто швидко, зменш до 0.3–0.5.'],
+    ['walk', 'Наближення: вікно ↔ крок до сцени', 0, 1, .05, '0 = як справжнє вікно: підійшов ближче, і видно ширший шматок світу. 1 = ти фізично йдеш до сцени: предмети збільшуються, а рамка екрана не розкривається. Максимум наближення = твоя відстань до екрана (впритул).'],
     ['thick','Товщина персонажа (м)', 0.05, 5, .05, 'Глибина самого персонажа (з його карти глибини), лише для окремого шару персонажа.']
   ];
   const t3Box = document.createElement('div');
   t3Box.style.cssText = 'margin:2px 0 14px;padding:10px;border:1px solid rgba(120,255,160,.55);border-radius:10px;background:rgba(40,120,70,.12)';
   t3Box.innerHTML = '<label><input type="checkbox" id="t3_on"> <b>Справжній 3D (рекомендовано)</b></label><small>Зображення стоїть за склом на справжніх метрах. Око має положення в просторі, кут огляду й перспектива змінюються при русі й наближенні. У нейтральному положенні видно все зображення.</small><div id="t3_rows"></div>';
+  const invRow = document.createElement('label'); invRow.style.cssText = 'display:block;margin-top:10px';
+  invRow.innerHTML = '<input type="checkbox" id="t3_inv"> Інвертувати наближення (підійшов ближче = ніби відійшов)';
+  t3Box.appendChild(invRow);
   const rsRow = rs.parentNode; rsRow.insertBefore(t3Box, rsRow.firstChild);
   const t3Rows = t3Box.querySelector('#t3_rows');
   T3S.forEach(([k, name, mn, mx, stp, hint]) => {
@@ -1002,11 +1011,12 @@ let syncPanel = () => {};
   oldBody.appendChild(document.getElementById('labBox'));
   rsRow.insertBefore(oldBox, n0);
   const t3Sync = () => {
-    document.getElementById('t3_on').checked = !!photo.st.t3.on;
+    document.getElementById('t3_on').checked = !!photo.st.t3.on; document.getElementById('t3_inv').checked = !!photo.st.t3.inv;
     T3S.forEach(([k]) => { document.getElementById('t3r_' + k).value = photo.st.t3[k]; document.getElementById('t3v_' + k).textContent = (+photo.st.t3[k]).toFixed(2).replace(/0+$/, '').replace(/\.$/, ''); });
     oldBox.style.opacity = photo.st.t3.on ? .55 : 1;
   };
   photo.t3Sync = t3Sync;
+  document.getElementById('t3_inv').onchange = e => { photo.st.t3.inv = e.target.checked ? 1 : 0; photo.save && photo.save(); };
   document.getElementById('t3_on').onchange = e => { photo.st.t3.on = e.target.checked; t3Sync(); photo.save && photo.save(); };
   T3S.forEach(([k]) => { document.getElementById('t3r_' + k).oninput = e => { photo.st.t3[k] = +e.target.value; document.getElementById('t3v_' + k).textContent = (+e.target.value).toFixed(2).replace(/0+$/, '').replace(/\.$/, ''); photo.save && photo.save(); }; });
   t3Sync();
